@@ -9,7 +9,14 @@ from uuid import UUID
 from traffic_pipeline.core.models import Event, Rejection
 
 FIELDS = ("event_id", "event_time", "entity_id", "speed_kmh")
-ENTITY_ID = re.compile(r"tms-[0-9]+")
+# Both patterns are strict: a huge station number would not fit a database index, and
+# UUID() on its own turns text with signs or spaces into some other ID.
+ENTITY_ID = re.compile(r"tms-[0-9]{1,10}")
+UUID_TEXT = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+# Windows count from 1970, and date arithmetic overflows in the calendar's first year.
+EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
 MAX_SPEED = 250
 # How far an event may be ahead of the time its message was sent.
 MAX_AHEAD = timedelta(minutes=5)
@@ -37,7 +44,7 @@ def validate(raw: bytes | None, sent_at: datetime) -> Event | Rejection:
     if not isinstance(entity_id, str) or not ENTITY_ID.fullmatch(entity_id):
         return _reject("invalid_entity_id", entity_id)
     event_time = _utc_time(message["event_time"])
-    if event_time is None:
+    if event_time is None or event_time < EARLIEST:
         return _reject("invalid_event_time", message["event_time"])
     if event_time - sent_at > MAX_AHEAD:
         return _reject("future_event_time", message["event_time"])
@@ -49,18 +56,19 @@ def validate(raw: bytes | None, sent_at: datetime) -> Event | Rejection:
     if not 0 <= speed <= MAX_SPEED:
         return _reject("speed_out_of_range", speed)
     speed = Decimal(speed)
-    if speed != speed.quantize(Decimal("0.001")):
+    rounded = speed.quantize(Decimal("0.001"))
+    if speed != rounded:
         return _reject("invalid_speed", speed)
+    # PostgreSQL refuses a number written with thousands of places, such as 0e-20000.
+    if not -3 <= speed.as_tuple().exponent <= 0:
+        speed = rounded
     return Event(event_id, entity_id, event_time, speed)
 
 
 def _uuid(value: object) -> UUID | None:
-    if not isinstance(value, str):
-        return None
-    try:
+    if isinstance(value, str) and UUID_TEXT.fullmatch(value):
         return UUID(value)
-    except ValueError:
-        return None
+    return None
 
 
 def _utc_time(value: object) -> datetime | None:
@@ -77,7 +85,7 @@ def _utc_time(value: object) -> datetime | None:
 
 def _reject(reason: str, value: object) -> Rejection:
     # repr keeps NUL and lone surrogates printable, so the detail can be stored as text.
-    # A list or object is only named: printing a deeply nested one would fail.
+    # A list or object is only named, so a large one is never printed.
     shown = repr(value) if isinstance(value, str | int | Decimal | None) else type(value).__name__
     return Rejection(reason, f"got {shown[:100]}")
 

@@ -93,16 +93,44 @@ def test_missing_field(field):
     assert validate(json.dumps(body).encode(), SENT_AT) == Rejection("missing_field", field)
 
 
-@pytest.mark.parametrize("value", ["not-a-uuid", 5, None, ["d396a6ff"]])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "not-a-uuid",
+        5,
+        None,
+        ["d396a6ff"],
+        # UUID() alone would take these and quietly turn them into some other ID.
+        "+d396a6ff758a5e20bd8f86f27ae1f59",
+        " d396a6ff758a5e20bd8f86f27ae1f59",
+        "0xd396a6ff758a5e20bd8f86f27ae1f5",
+        "d396a6ff_758a5e20bd8f86f27ae1f59",
+        # Only the usual 8-4-4-4-12 form counts.
+        "{d396a6ff-758a-5e20-bd8f-86f27ae1f596}",
+        "d396a6ff758a5e20bd8f86f27ae1f596",  # pragma: allowlist secret
+    ],
+)
 def test_invalid_event_id(value):
     assert reason(message(event_id=value)) == "invalid_event_id"
 
 
+def test_an_uppercase_event_id_is_the_same_id():
+    event = validate(message(event_id=EVENT["event_id"].upper()), SENT_AT)
+
+    assert event.event_id == UUID(EVENT["event_id"])
+
+
 @pytest.mark.parametrize(
-    "value", ["tms-", "tms-1a", "lam-101", "TMS-101", "tms-101 ", "tms-\u0661", 101]
+    "value",
+    ["tms-", "tms-1a", "lam-101", "TMS-101", "tms-101 ", "tms-\u0661", "tms-12345678901", 101],
 )
 def test_invalid_entity_id(value):
     assert reason(message(entity_id=value)) == "invalid_entity_id"
+
+
+def test_a_station_number_may_have_up_to_10_digits():
+    # Without a limit a huge ID would pass here and then not fit the database's index.
+    assert isinstance(validate(message(entity_id="tms-1234567890"), SENT_AT), Event)
 
 
 @pytest.mark.parametrize(
@@ -114,10 +142,16 @@ def test_invalid_entity_id(value):
         1734357600,
         "0001-01-01T00:00:00+14:00",  # before year 1 once shifted to UTC
         "9999-12-31T23:59:59-14:00",
+        "0001-01-01T00:00:00Z",  # the "no time" value of some languages
+        "1969-12-31T23:59:59.999Z",
     ],
 )
 def test_invalid_event_time(value):
     assert reason(message(event_time=value)) == "invalid_event_time"
+
+
+def test_the_earliest_event_time_is_1970():
+    assert isinstance(validate(message(event_time="1970-01-01T00:00:00Z"), SENT_AT), Event)
 
 
 def test_future_event_time():
@@ -154,6 +188,19 @@ def test_speed_out_of_range(text):
 @pytest.mark.parametrize("text", ["0", "250", "250.000", "37.4000"])
 def test_speeds_at_the_limits_are_accepted(text):
     assert validate(with_speed(text), SENT_AT).speed_kmh == Decimal(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["0e-20000", "0e999999999", "37.4" + "0" * 20_000],
+    ids=["tiny zero", "huge zero", "padded"],
+)
+def test_an_oddly_written_speed_is_returned_in_a_storable_form(text):
+    speed = validate(with_speed(text), SENT_AT).speed_kmh
+
+    assert speed == Decimal(text)
+    # PostgreSQL refuses a number with thousands of decimal places.
+    assert -3 <= speed.as_tuple().exponent <= 0
 
 
 @pytest.mark.parametrize(
