@@ -46,9 +46,12 @@ services:
       db-password:
         condition: service_completed_successfully
     healthcheck:
-      # -h asks over TCP, which only the real server listens on, not the temporary one
-      # that runs while the database is first set up.
-      test: [CMD, pg_isready, -h, 127.0.0.1, -U, traffic, -d, traffic]
+      # Log in over the network with the password, as the app does. pg_isready would also
+      # pass without the database. This stays unhealthy if the first setup was interrupted
+      # or the password volume was replaced; `docker compose down -v` starts over.
+      test:
+        - CMD-SHELL
+        - PGPASSWORD=$$(cat /secrets/db_password) psql -h postgres -U traffic -d traffic -qc 'select 1' > /dev/null
       interval: 5s
       timeout: 5s
       retries: 20
