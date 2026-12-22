@@ -78,6 +78,8 @@ def test_shares_outside_0_to_1_are_rejected(name, value):
         ("STUDENT_ID", "abc"),
         ("STUDENT_ID", "0"),
         ("SEED", "one"),
+        # random.Random ignores the sign, so -7 would silently repeat the stream of 7.
+        ("SEED", "-7"),
         ("SPEED", "fast"),
         ("SPEED", "-1"),
         ("SPEED", "inf"),
