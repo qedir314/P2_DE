@@ -35,7 +35,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     return Settings(
         student_id=student_id,
         window=window_settings(student_id),
-        seed=_whole_number(env, "SEED", default=42),
+        seed=_whole_number(env, "SEED", default=42, minimum=0),
         source_file=Path(env.get("SOURCE_FILE") or DEFAULT_SOURCE_FILE),
         speed=_number(env, "SPEED", default=60.0),
         late_share=_number(env, "LATE_SHARE", default=0.08, maximum=1),
