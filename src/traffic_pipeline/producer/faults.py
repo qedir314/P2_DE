@@ -28,6 +28,10 @@ MALFORMED_KINDS = (
 )
 
 
+class SharesTooLarge(ValueError):
+    """The late and malformed shares ask for more events than there are."""
+
+
 def to_message(event: SourceEvent) -> dict[str, object]:
     return {
         "event_id": str(event.event_id),
@@ -55,7 +59,7 @@ def inject_faults(
     expired_count = _rounded_up(late_count, expired_share)
     malformed_count = _rounded_up(len(events), malformed_share)
     if late_count + malformed_count > len(events):
-        raise ValueError("the late and malformed shares together ask for more than every event")
+        raise SharesTooLarge("the late and malformed shares together ask for more than every event")
 
     # One sample, so no event is both late and malformed.
     chosen = rng.sample(range(len(events)), late_count + malformed_count)

@@ -5,7 +5,12 @@ import os
 from pathlib import Path
 
 from traffic_pipeline.config import Settings, load_settings
-from traffic_pipeline.producer.faults import describe, inject_faults, to_message
+from traffic_pipeline.producer.faults import (
+    SharesTooLarge,
+    describe,
+    inject_faults,
+    to_message,
+)
 from traffic_pipeline.producer.replay_file import write_jsonl, write_replay
 from traffic_pipeline.producer.source import load_events
 
@@ -20,7 +25,10 @@ def main(argv: list[str] | None = None) -> None:
         settings = load_settings(os.environ)
     except ValueError as error:
         parser.error(str(error))
-    _generate(settings, arguments.out)
+    try:
+        _generate(settings, arguments.out)
+    except (SharesTooLarge, OSError) as error:  # OSError: a file that can't be read or written
+        parser.error(str(error))
 
 
 def _generate(settings: Settings, out: Path) -> None:

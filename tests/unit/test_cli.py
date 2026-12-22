@@ -42,3 +42,23 @@ def test_generate_without_a_student_id_explains_it(out, monkeypatch, capsys):
 
     assert stop.value.code == 2
     assert "STUDENT_ID is not set" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "variables, message",
+    [
+        ({"LATE_SHARE": "0.9", "MALFORMED_SHARE": "0.2"}, "error: the late and malformed shares"),
+        ({"SOURCE_FILE": "no-such-file.csv.gz"}, "no-such-file.csv.gz"),
+    ],
+)
+def test_generate_explains_a_bad_setup_without_a_traceback(
+    out, monkeypatch, capsys, variables, message
+):
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+
+    with pytest.raises(SystemExit) as stop:
+        main(["generate", "--out", str(out)])
+
+    assert stop.value.code == 2
+    assert message in capsys.readouterr().err
