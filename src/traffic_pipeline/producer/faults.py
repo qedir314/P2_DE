@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from traffic_pipeline.core.models import WindowSettings
+from traffic_pipeline.core.windowing import is_closed, window_start
 from traffic_pipeline.producer.replay_file import ReplayLine
 from traffic_pipeline.producer.source import SourceEvent
 
@@ -97,20 +98,17 @@ def inject_faults(
 
 def describe(lines: Sequence[ReplayLine], settings: WindowSettings) -> tuple[int, int, int]:
     """Count the late, the too late and the malformed messages, judged by their order."""
-    size, lateness = settings.size.total_seconds(), settings.lateness.total_seconds()
-    newest: dict[str, float] = {}
+    newest: dict[str, datetime] = {}
     late = too_late = malformed = 0
     for line in lines:
         if (line.fault or "").startswith("malformed:"):
             malformed += 1
             continue
-        happened = datetime.fromisoformat(json.loads(line.value)["event_time"]).timestamp()
+        happened = datetime.fromisoformat(json.loads(line.value)["event_time"])
         seen = newest.get(line.key, happened)
         if happened < seen:
             late += 1
-            # Too late: the window had closed, as its end is at or before newest - lateness.
-            window_end = happened // size * size + size
-            too_late += window_end <= seen - lateness
+            too_late += is_closed(window_start(happened, settings.size), seen, settings)
         newest[line.key] = max(seen, happened)
     return late, too_late, malformed
 
