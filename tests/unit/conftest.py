@@ -4,7 +4,11 @@ import pytest
 
 
 class FakeProducer:
-    """Stands in for confluent_kafka.Producer. Deliveries are reported from poll and flush."""
+    """Stands in for confluent_kafka.Producer.
+
+    Deliveries are confirmed only by flush, as the last ones of a real producer are, so a
+    replay that forgot to flush is caught.
+    """
 
     def __init__(self, clock=None, send_s=0.0, errors=None, full=0):
         self.clock = clock
@@ -26,16 +30,12 @@ class FakeProducer:
 
     def poll(self, timeout):
         self.polls.append(timeout)
-        self._report()
 
     def flush(self):
-        self._report()
-        return 0
-
-    def _report(self):
         while self.waiting:
             on_delivery, error = self.waiting.pop(0)
             on_delivery(error, None)
+        return 0
 
 
 @pytest.fixture
