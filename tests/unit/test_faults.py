@@ -9,7 +9,15 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 import pytest
 
 from traffic_pipeline.config import window_settings
-from traffic_pipeline.producer.faults import MALFORMED_KINDS, describe, inject_faults, to_message
+from traffic_pipeline.core.models import Rejection
+from traffic_pipeline.core.validation import validate
+from traffic_pipeline.producer.faults import (
+    MALFORMED_KINDS,
+    describe,
+    inject_faults,
+    malformed_burst,
+    to_message,
+)
 from traffic_pipeline.producer.replay_file import read_replay, write_replay
 from traffic_pipeline.producer.source import SourceEvent, load_events
 
@@ -200,6 +208,19 @@ def test_describe_counts_what_the_file_order_shows(events, settings):
     assert late == sum(is_late for is_late, _ in judged)
     assert too_late == sum(closed for _, closed in judged)
     assert malformed == 216
+
+
+def test_a_burst_is_broken_messages_only(events):
+    sent_at = START + timedelta(days=7)
+
+    lines = list(malformed_burst(events[:3], 10, seed=42))
+
+    assert [line.seq for line in lines] == list(range(10))
+    assert [line.key for line in lines] == ["tms-101", "tms-102", "tms-103"] * 3 + ["tms-101"]
+    assert {line.fault.removeprefix("malformed:") for line in lines} == set(MALFORMED_KINDS)
+    # Judged by the pipeline's own validation: not one may count towards a window.
+    judged = [validate(line.value.encode("utf-8", "surrogateescape"), sent_at) for line in lines]
+    assert all(isinstance(result, Rejection) for result in judged)
 
 
 def test_the_default_run_on_the_real_data_meets_the_brief(settings):
