@@ -96,7 +96,18 @@ services:
       kafka:
         condition: service_healthy
 
+  # Writes the replay file, sends it to Kafka and exits.
+  producer:
+    <<: *app
+    command: [replay, --data, /data]
+    volumes:
+      - replay-data:/data # replaces the list above: the producer needs no password
+    depends_on:
+      init:
+        condition: service_completed_successfully
+
 volumes:
   db-secret:
   postgres-data:
   kafka-data:
+  replay-data:
