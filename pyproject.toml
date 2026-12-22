@@ -8,6 +8,9 @@ version = "0.1.0"
 description = "Streaming pipeline for road traffic events with Kafka and PostgreSQL"
 requires-python = ">=3.12"
 dependencies = [
+    # A Kafka client only, not a stream-processing library.
+    "confluent-kafka>=2.6,<3",
+    "psycopg[binary]>=3.2,<4",
     # Time zone data, which Windows and slim container images may lack.
     "tzdata>=2026.1",
 ]
