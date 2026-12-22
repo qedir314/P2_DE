@@ -159,6 +159,47 @@ def test_a_kafka_error_stops_the_consumer_without_committing(log, stop):
     assert log == []
 
 
+class RefusingConsumer(FakeConsumer):
+    """Its first commit fails with the given Kafka error code."""
+
+    def __init__(self, stop, log, code, *batches):
+        super().__init__(stop, log, *batches)
+        self.code = code
+
+    def commit(self, offsets, asynchronous):
+        if self.code is not None:
+            code, self.code = self.code, None
+            raise KafkaException(KafkaError(code))
+        super().commit(offsets, asynchronous)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        KafkaError.REBALANCE_IN_PROGRESS,
+        KafkaError.ILLEGAL_GENERATION,
+        KafkaError.UNKNOWN_MEMBER_ID,
+    ],
+)
+def test_a_commit_refused_while_the_group_changes_does_not_stop_the_consumer(log, stop, code):
+    consumer = RefusingConsumer(stop, log, code, [FakeMessage(0, 5)], [FakeMessage(0, 6)])
+
+    run(consumer, None, SETTINGS, 500, stop)
+
+    # Both batches are saved. The refused one is covered by the next commit, or read again.
+    assert steps(log) == ["database", "database", "offsets"]
+
+
+def test_any_other_commit_error_stops_the_consumer(log, stop):
+    code = KafkaError.GROUP_AUTHORIZATION_FAILED
+    consumer = RefusingConsumer(stop, log, code, [FakeMessage(0, 5)], [FakeMessage(0, 6)])
+
+    with pytest.raises(KafkaException):
+        run(consumer, None, SETTINGS, 500, stop)
+
+    assert steps(log) == ["database"]
+
+
 def test_the_heartbeat_goes_on_while_there_is_nothing_to_read(log, stop, monkeypatch):
     beats = []
     monkeypatch.setattr(loop.health, "beat", lambda: beats.append(True))

@@ -8,7 +8,7 @@ import os
 from collections.abc import Callable
 from datetime import timedelta
 
-from confluent_kafka import TIMESTAMP_NOT_AVAILABLE, KafkaException, TopicPartition
+from confluent_kafka import TIMESTAMP_NOT_AVAILABLE, KafkaError, KafkaException, TopicPartition
 
 from traffic_pipeline import health
 from traffic_pipeline.core.models import WindowSettings
@@ -17,6 +17,12 @@ from traffic_pipeline.db.store import RawMessage, process_batch
 
 GROUP_ID = "traffic-consumer"
 POLL_S = 1.0  # how long to wait for a full batch before taking a smaller one
+# A commit refused with one of these only means the group is changing, say a consumer joined.
+REBALANCING = {
+    KafkaError.REBALANCE_IN_PROGRESS,
+    KafkaError.ILLEGAL_GENERATION,
+    KafkaError.UNKNOWN_MEMBER_ID,
+}
 
 
 def consumer_config(servers: str) -> dict[str, object]:
@@ -44,12 +50,22 @@ def run(
         stats = process_batch(conn, batch, settings)  # one database transaction
         if after_db_commit:
             after_db_commit()
-        consumer.commit(offsets=_next_offsets(batch), asynchronous=False)
+        _commit(consumer, _next_offsets(batch))  # only after the database
         print(
             f"batch: {stats.received} received, {stats.counted} counted, {stats.late} late, "
             f"{stats.dead} dead, {stats.duplicates} duplicates",
             flush=True,
         )
+
+
+def _commit(consumer, offsets: list[TopicPartition]) -> None:
+    try:
+        consumer.commit(offsets=offsets, asynchronous=False)
+    except KafkaException as error:
+        if error.args[0].code() not in REBALANCING:
+            raise
+        # Safe to go on: the batch is saved, so whoever reads it again skips it.
+        print(f"offsets not committed: {error.args[0].str()}", flush=True)
 
 
 def crash_after(batches: int, stop_process=os._exit) -> Callable[[], None] | None:
