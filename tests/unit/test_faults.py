@@ -1,3 +1,4 @@
+import hashlib
 import json
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -82,6 +83,23 @@ def test_same_seed_gives_identical_file_bytes(events, settings, tmp_path):
     write_replay(tmp_path / "b.jsonl", make(events, settings))
 
     assert (tmp_path / "a.jsonl").read_bytes() == (tmp_path / "b.jsonl").read_bytes()
+
+
+# Start of the replay file's SHA-256 for the events above and seed 42, by window size in
+# seconds. A change here means the same seed no longer gives the same stream.
+REPLAY_CHECKSUMS = {
+    30: "9c0b65ac104ef825",  # pragma: allowlist secret
+    60: "38b5c5277c5d0478",  # pragma: allowlist secret
+    120: "0229b75f71bf11a7",  # pragma: allowlist secret
+}
+
+
+def test_the_same_seed_gives_the_same_bytes_in_every_run(events, settings, tmp_path):
+    write_replay(tmp_path / "replay.jsonl", make(events, settings))
+
+    digest = hashlib.sha256((tmp_path / "replay.jsonl").read_bytes()).hexdigest()
+
+    assert digest[:16] == REPLAY_CHECKSUMS[settings.size.seconds]
 
 
 def test_different_seeds_give_different_streams(events, settings):
