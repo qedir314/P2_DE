@@ -1,3 +1,4 @@
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -59,6 +60,51 @@ def test_blank_values_count_as_not_set():
     assert settings == load_settings({"STUDENT_ID": "301"})
 
 
+def test_services_default_to_their_compose_names():
+    settings = load_settings({"STUDENT_ID": "301"})
+
+    assert settings.kafka_servers == "kafka:9092"
+    assert settings.topic == "road-traffic"
+    assert (settings.db_host, settings.db_port) == ("postgres", 5432)
+    assert (settings.db_name, settings.db_user) == ("traffic", "traffic")
+    assert settings.db_password_file == Path("/secrets/db_password")
+
+
+def test_services_can_be_pointed_elsewhere():
+    settings = load_settings(
+        {
+            "STUDENT_ID": "301",
+            "KAFKA_BOOTSTRAP_SERVERS": "localhost:19092",
+            "TOPIC": "other",
+            "DB_HOST": "localhost",
+            "DB_PORT": "55432",
+            "DB_NAME": "test",
+            "DB_USER": "tester",
+            "DB_PASSWORD_FILE": "password.txt",  # pragma: allowlist secret (a file name)
+        }
+    )
+
+    assert (settings.kafka_servers, settings.topic) == ("localhost:19092", "other")
+    assert (settings.db_host, settings.db_port) == ("localhost", 55432)
+    assert (settings.db_name, settings.db_user) == ("test", "tester")
+    assert settings.db_password_file == Path("password.txt")
+
+
+def test_a_letter_before_the_student_id_does_not_count():
+    settings = load_settings({"STUDENT_ID": "M1234"})
+
+    assert settings.student_id == 1234
+    assert settings.window == window_settings(1234)
+
+
+def test_compose_starts_with_the_authors_own_window_settings():
+    compose = (Path(__file__).parents[2] / "compose.yaml").read_text(encoding="utf-8")
+    [default] = re.findall(r"\$\{STUDENT_ID:-(\w+)\}", compose)
+
+    # The author's ID leaves remainder 2 when divided by 3.
+    assert load_settings({"STUDENT_ID": default}).window == window_settings(2)
+
+
 @pytest.mark.parametrize("env", [{}, {"STUDENT_ID": ""}])
 def test_missing_student_id_is_a_clear_error(env):
     with pytest.raises(ValueError, match="STUDENT_ID is not set"):
@@ -77,6 +123,9 @@ def test_shares_outside_0_to_1_are_rejected(name, value):
     [
         ("STUDENT_ID", "abc"),
         ("STUDENT_ID", "0"),
+        ("STUDENT_ID", "M"),
+        ("STUDENT_ID", "MM12"),
+        ("STUDENT_ID", "12M"),
         ("SEED", "one"),
         # random.Random ignores the sign, so -7 would silently repeat the stream of 7.
         ("SEED", "-7"),
@@ -85,6 +134,8 @@ def test_shares_outside_0_to_1_are_rejected(name, value):
         ("SPEED", "inf"),
         ("BATCH_SIZE", "0"),
         ("BATCH_SIZE", "2.5"),
+        ("DB_PORT", "0"),
+        ("DB_PORT", "postgres"),
     ],
 )
 def test_bad_values_are_reported_by_name(name, value):

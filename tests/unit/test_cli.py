@@ -44,6 +44,16 @@ def test_generate_without_a_student_id_explains_it(out, monkeypatch, capsys):
     assert "STUDENT_ID is not set" in capsys.readouterr().err
 
 
+def test_init_names_a_missing_password_file(out, monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("DB_PASSWORD_FILE", str(tmp_path / "no-password-here"))
+
+    with pytest.raises(SystemExit) as stop:
+        main(["init"])
+
+    assert stop.value.code == 2
+    assert "no-password-here" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "variables, message",
     [
