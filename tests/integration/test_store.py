@@ -270,6 +270,22 @@ def test_a_second_consumer_waits_for_a_station_that_is_being_saved(open_db):
     assert rows(first, "SELECT event_id FROM late_events") == [(event_id("tms-101", 30),)]
 
 
+def test_two_consumers_counting_in_one_window_lose_nothing(open_db):
+    first, second = open_db(), open_db()
+    process_batch(first, messages(body(10)), SETTINGS)
+    # As after a rebalance: the second one reads some of the same messages, and one more.
+    batch = messages(body(20), body(30), first_offset=1)
+    thread = threading.Thread(target=process_batch, args=(second, batch, SETTINGS))
+
+    with first.transaction():  # the first consumer has not committed yet
+        process_batch(first, messages(body(20), first_offset=1), SETTINGS)
+        thread.start()
+        thread.join(timeout=1)
+    thread.join(timeout=10)
+
+    assert windows(first) == {(0, "tms-101"): (3, Decimal(240), Decimal("80.0000"))}
+
+
 def test_the_app_connects_in_utc(tmp_path):
     server = conninfo_to_dict(URL)
     role = f"test_{uuid4().hex}"
