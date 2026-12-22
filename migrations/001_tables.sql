@@ -12,7 +12,9 @@ CREATE TABLE window_results (
     PRIMARY KEY (window_start, entity_id)
 );
 
--- Events that arrived after their window had closed.
+-- Events that arrived after their window had closed. The Kafka partition and offset are
+-- for tracing only: they change when messages are sent again, so a comparison of results
+-- has to leave them out.
 CREATE TABLE late_events (
     event_id          uuid        PRIMARY KEY,
     entity_id         text        NOT NULL,
