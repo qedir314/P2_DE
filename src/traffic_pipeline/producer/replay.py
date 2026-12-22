@@ -3,6 +3,8 @@
 import time
 from collections.abc import Iterable
 
+from confluent_kafka import KafkaException
+
 from traffic_pipeline.producer.replay_file import ReplayLine
 
 
@@ -64,3 +66,5 @@ def _send(producer, topic: str, line: ReplayLine, on_delivery) -> None:
             return
         except BufferError:  # the local queue is full: wait until some of it has gone out
             producer.poll(0.1)
+        except KafkaException as error:  # such as a topic the client has given up on
+            raise DeliveryFailed(f"could not send message {line.seq}: {error}") from error

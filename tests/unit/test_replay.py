@@ -1,4 +1,5 @@
 import pytest
+from confluent_kafka import KafkaError, KafkaException
 
 from traffic_pipeline.producer.replay import DeliveryFailed, producer_config, replay
 from traffic_pipeline.producer.replay_file import ReplayLine
@@ -86,6 +87,19 @@ def test_failed_delivery_makes_the_command_fail(fake_producer):
 
     with pytest.raises(DeliveryFailed, match="1 of 3 .*Message size too large"):
         replay([line(0), line(1), line(2)], producer, TOPIC, speed=0)
+
+
+def test_a_message_the_client_will_not_take_fails_the_replay(fake_producer):
+    producer = fake_producer()
+
+    def refuse(topic, **message):
+        # What confluent_kafka raises once it has given up on a missing topic.
+        raise KafkaException(KafkaError(KafkaError._UNKNOWN_TOPIC))
+
+    producer.produce = refuse
+
+    with pytest.raises(DeliveryFailed, match="could not send message 0: .*_UNKNOWN_TOPIC"):
+        replay([line(0)], producer, TOPIC, speed=0)
 
 
 def test_fault_labels_are_not_sent(fake_producer):
