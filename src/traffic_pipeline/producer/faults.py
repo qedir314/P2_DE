@@ -96,6 +96,18 @@ def inject_faults(
     ]
 
 
+def malformed_burst(events: Sequence[SourceEvent], count: int, seed: int) -> list[ReplayLine]:
+    """`count` broken messages to send at once. The kinds take turns, so all of them occur."""
+    rng = random.Random(seed)
+    lines = []
+    for seq in range(count):
+        event = events[seq % len(events)]
+        kind = MALFORMED_KINDS[seq % len(MALFORMED_KINDS)]
+        value = _malform(to_message(event), kind, rng)
+        lines.append(ReplayLine(seq, 0.0, event.entity_id, value, f"malformed:{kind}"))
+    return lines
+
+
 def describe(lines: Sequence[ReplayLine], settings: WindowSettings) -> tuple[int, int, int]:
     """Count the late, the too late and the malformed messages, judged by their order."""
     newest: dict[str, datetime] = {}
