@@ -1,8 +1,12 @@
 import gzip
+from datetime import UTC, datetime
 
 import pytest
 
 from traffic_pipeline.cli import main
+from traffic_pipeline.core.models import Rejection
+from traffic_pipeline.core.validation import validate
+from traffic_pipeline.producer.replay_file import read_replay
 
 
 @pytest.fixture
@@ -72,3 +76,67 @@ def test_generate_explains_a_bad_setup_without_a_traceback(
 
     assert stop.value.code == 2
     assert message in capsys.readouterr().err
+
+
+@pytest.fixture
+def kafka(monkeypatch, fake_producer):
+    """The producer the command creates is a fake, so no broker is needed."""
+    producer = fake_producer()
+    monkeypatch.setattr("traffic_pipeline.cli.Producer", lambda config: producer)
+    monkeypatch.setenv("SPEED", "0")
+    return producer
+
+
+def values_in(path):
+    return [line.value.encode("utf-8", "surrogateescape") for line in read_replay(path)]
+
+
+def test_replay_writes_the_files_and_sends_every_message(out, kafka, capsys):
+    main(["replay", "--data", str(out)])
+
+    assert [sent["value"] for _, sent, _ in kafka.sent] == values_in(out / "replay.jsonl")
+    assert len(kafka.sent) == 60
+    assert {topic for topic, _, _ in kafka.sent} == {"road-traffic"}
+    assert "delivered 60 messages to road-traffic" in capsys.readouterr().out
+
+
+def test_replay_does_not_reuse_a_file_made_with_another_seed(out, kafka, monkeypatch):
+    monkeypatch.setenv("SEED", "1")
+    main(["generate", "--out", str(out)])
+    old = values_in(out / "replay.jsonl")
+    monkeypatch.setenv("SEED", "2")
+
+    main(["replay", "--data", str(out)])
+
+    assert values_in(out / "replay.jsonl") != old
+    assert [sent["value"] for _, sent, _ in kafka.sent] == values_in(out / "replay.jsonl")
+
+
+def test_replay_fails_when_a_message_is_not_delivered(out, kafka, capsys):
+    kafka.errors = {0: "Broker: Unknown topic or partition"}
+
+    with pytest.raises(SystemExit) as stop:
+        main(["replay", "--data", str(out)])
+
+    assert stop.value.code == 1
+    assert "1 of 60 messages were not delivered: Broker: Unknown topic" in capsys.readouterr().err
+
+
+def test_burst_sends_the_asked_number_of_broken_messages(out, kafka, capsys):
+    main(["burst", "--count", "20"])
+
+    sent_at = datetime(2026, 12, 23, tzinfo=UTC)
+    judged = [validate(sent["value"], sent_at) for _, sent, _ in kafka.sent]
+    assert len(judged) == 20
+    assert all(isinstance(result, Rejection) for result in judged)
+    assert "delivered 20 messages to road-traffic" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("count", ["0", "-1", "many"])
+def test_burst_needs_a_count_of_at_least_one(out, kafka, capsys, count):
+    with pytest.raises(SystemExit) as stop:
+        main(["burst", "--count", count])
+
+    assert stop.value.code == 2
+    assert "argument --count" in capsys.readouterr().err
+    assert kafka.sent == []
