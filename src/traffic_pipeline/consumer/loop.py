@@ -25,6 +25,9 @@ def consumer_config(servers: str) -> dict[str, object]:
         "group.id": GROUP_ID,
         "enable.auto.commit": False,  # offsets are committed below, after the database
         "auto.offset.reset": "earliest",  # a new group starts with the oldest message
+        # A killed consumer keeps its partitions until the broker gives up on it: 45 s by
+        # default, during which a restarted one reads nothing.
+        "session.timeout.ms": 10_000,
     }
 
 

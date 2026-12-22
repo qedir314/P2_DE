@@ -185,9 +185,13 @@ def test_no_crash_unless_asked_for():
 
 
 def test_offsets_are_committed_only_by_the_loop():
-    assert consumer_config("kafka:9092") == {
-        "bootstrap.servers": "kafka:9092",
-        "group.id": "traffic-consumer",
-        "enable.auto.commit": False,
-        "auto.offset.reset": "earliest",
-    }
+    config = consumer_config("kafka:9092")
+
+    assert config["enable.auto.commit"] is False
+    assert config["auto.offset.reset"] == "earliest"
+    assert (config["bootstrap.servers"], config["group.id"]) == ("kafka:9092", "traffic-consumer")
+
+
+def test_a_killed_consumer_is_given_up_within_10_seconds():
+    # The broker keeps a silent consumer's partitions this long before handing them on.
+    assert consumer_config("kafka:9092")["session.timeout.ms"] == 10_000
