@@ -27,6 +27,7 @@ def test_only_the_student_id_is_required():
     assert settings.expired_share == 0.25
     assert settings.malformed_share == 0.02
     assert settings.batch_size == 500
+    assert settings.crash_after_batches == 0
 
 
 def test_environment_values_replace_the_defaults():
@@ -40,6 +41,7 @@ def test_environment_values_replace_the_defaults():
             "EXPIRED_SHARE": "1",
             "MALFORMED_SHARE": "0",
             "BATCH_SIZE": "100",
+            "CRASH_AFTER_BATCHES": "5",
         }
     )
 
@@ -51,6 +53,7 @@ def test_environment_values_replace_the_defaults():
     assert settings.expired_share == 1
     assert settings.malformed_share == 0
     assert settings.batch_size == 100
+    assert settings.crash_after_batches == 5
 
 
 def test_blank_values_count_as_not_set():
@@ -134,6 +137,8 @@ def test_shares_outside_0_to_1_are_rejected(name, value):
         ("SPEED", "inf"),
         ("BATCH_SIZE", "0"),
         ("BATCH_SIZE", "2.5"),
+        ("CRASH_AFTER_BATCHES", "-1"),
+        ("CRASH_AFTER_BATCHES", "soon"),
         ("DB_PORT", "0"),
         ("DB_PORT", "postgres"),
     ],

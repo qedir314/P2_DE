@@ -22,6 +22,7 @@ class Settings(NamedTuple):
     expired_share: float
     malformed_share: float
     batch_size: int
+    crash_after_batches: int  # 0 never; used by the crash test
     kafka_servers: str
     topic: str
     db_host: str
@@ -50,6 +51,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         expired_share=_number(env, "EXPIRED_SHARE", default=0.25, maximum=1),
         malformed_share=_number(env, "MALFORMED_SHARE", default=0.02, maximum=1),
         batch_size=_whole_number(env, "BATCH_SIZE", default=500, minimum=1),
+        crash_after_batches=_whole_number(env, "CRASH_AFTER_BATCHES", default=0, minimum=0),
         # The defaults are the service names in compose.yaml.
         kafka_servers=env.get("KAFKA_BOOTSTRAP_SERVERS") or "kafka:9092",
         topic=env.get("TOPIC") or "road-traffic",
