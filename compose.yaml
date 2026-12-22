@@ -106,7 +106,8 @@ services:
       init:
         condition: service_completed_successfully
     healthcheck:
-      # The loop touches a file; unhealthy means it has hung or lost the database.
+      # The loop touches a file; unhealthy means it has stopped going round, for example
+      # while it waits for the database.
       test: [CMD, python, -m, traffic_pipeline.health]
       interval: 10s
       timeout: 5s
