@@ -1,0 +1,78 @@
+"""Settings, read from environment variables."""
+
+import math
+from collections.abc import Mapping
+from datetime import timedelta
+from pathlib import Path
+from typing import NamedTuple
+
+from traffic_pipeline.core.models import WindowSettings
+
+DEFAULT_SOURCE_FILE = "data/tms_2026-12-16_16.csv.gz"
+
+
+class Settings(NamedTuple):
+    student_id: int
+    window: WindowSettings
+    seed: int
+    source_file: Path
+    speed: float
+    late_share: float
+    expired_share: float
+    malformed_share: float
+    batch_size: int
+
+
+def window_settings(student_id: int) -> WindowSettings:
+    """Window size and allowed lateness, which the brief assigns by student ID mod 3."""
+    size, lateness = {0: (30, 10), 1: (60, 30), 2: (120, 60)}[student_id % 3]
+    return WindowSettings(timedelta(seconds=size), timedelta(seconds=lateness))
+
+
+def load_settings(env: Mapping[str, str]) -> Settings:
+    """Read the settings from `env`, normally os.environ. Raise ValueError on a bad value."""
+    student_id = _whole_number(env, "STUDENT_ID", default=None, minimum=1)
+    return Settings(
+        student_id=student_id,
+        window=window_settings(student_id),
+        seed=_whole_number(env, "SEED", default=42),
+        source_file=Path(env.get("SOURCE_FILE") or DEFAULT_SOURCE_FILE),
+        speed=_number(env, "SPEED", default=60.0),
+        late_share=_number(env, "LATE_SHARE", default=0.08, maximum=1),
+        expired_share=_number(env, "EXPIRED_SHARE", default=0.25, maximum=1),
+        malformed_share=_number(env, "MALFORMED_SHARE", default=0.02, maximum=1),
+        batch_size=_whole_number(env, "BATCH_SIZE", default=500, minimum=1),
+    )
+
+
+def _whole_number(
+    env: Mapping[str, str], name: str, default: int | None, minimum: int | None = None
+) -> int:
+    """An integer of at least `minimum`. With no default, the variable is required."""
+    text = env.get(name)
+    if not text:
+        if default is None:
+            raise ValueError(f"{name} is not set")
+        return default
+    try:
+        value = int(text)
+    except ValueError:
+        raise ValueError(f"{name} must be a whole number, got {text!r}") from None
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{name} must be at least {minimum}, got {value}")
+    return value
+
+
+def _number(env: Mapping[str, str], name: str, default: float, maximum: float = math.inf) -> float:
+    """A finite number from 0 to `maximum`."""
+    text = env.get(name)
+    if not text:
+        return default
+    try:
+        value = float(text)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, got {text!r}") from None
+    if not (math.isfinite(value) and 0 <= value <= maximum):
+        allowed = "0 or more" if maximum == math.inf else f"between 0 and {maximum}"
+        raise ValueError(f"{name} must be {allowed}, got {text!r}")
+    return value
