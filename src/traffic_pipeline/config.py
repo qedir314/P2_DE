@@ -21,6 +21,13 @@ class Settings(NamedTuple):
     expired_share: float
     malformed_share: float
     batch_size: int
+    kafka_servers: str
+    topic: str
+    db_host: str
+    db_port: int
+    db_name: str
+    db_user: str
+    db_password_file: Path  # never the password itself, so it can't end up in a log
 
 
 def window_settings(student_id: int) -> WindowSettings:
@@ -42,6 +49,14 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         expired_share=_number(env, "EXPIRED_SHARE", default=0.25, maximum=1),
         malformed_share=_number(env, "MALFORMED_SHARE", default=0.02, maximum=1),
         batch_size=_whole_number(env, "BATCH_SIZE", default=500, minimum=1),
+        # The defaults are the service names in compose.yaml.
+        kafka_servers=env.get("KAFKA_BOOTSTRAP_SERVERS") or "kafka:9092",
+        topic=env.get("TOPIC") or "road-traffic",
+        db_host=env.get("DB_HOST") or "postgres",
+        db_port=_whole_number(env, "DB_PORT", default=5432, minimum=1),
+        db_name=env.get("DB_NAME") or "traffic",
+        db_user=env.get("DB_USER") or "traffic",
+        db_password_file=Path(env.get("DB_PASSWORD_FILE") or "/secrets/db_password"),
     )
 
 

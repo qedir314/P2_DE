@@ -59,6 +59,36 @@ def test_blank_values_count_as_not_set():
     assert settings == load_settings({"STUDENT_ID": "301"})
 
 
+def test_services_default_to_their_compose_names():
+    settings = load_settings({"STUDENT_ID": "301"})
+
+    assert settings.kafka_servers == "kafka:9092"
+    assert settings.topic == "road-traffic"
+    assert (settings.db_host, settings.db_port) == ("postgres", 5432)
+    assert (settings.db_name, settings.db_user) == ("traffic", "traffic")
+    assert settings.db_password_file == Path("/secrets/db_password")
+
+
+def test_services_can_be_pointed_elsewhere():
+    settings = load_settings(
+        {
+            "STUDENT_ID": "301",
+            "KAFKA_BOOTSTRAP_SERVERS": "localhost:19092",
+            "TOPIC": "other",
+            "DB_HOST": "localhost",
+            "DB_PORT": "55432",
+            "DB_NAME": "test",
+            "DB_USER": "tester",
+            "DB_PASSWORD_FILE": "password.txt",  # pragma: allowlist secret (a file name)
+        }
+    )
+
+    assert (settings.kafka_servers, settings.topic) == ("localhost:19092", "other")
+    assert (settings.db_host, settings.db_port) == ("localhost", 55432)
+    assert (settings.db_name, settings.db_user) == ("test", "tester")
+    assert settings.db_password_file == Path("password.txt")
+
+
 @pytest.mark.parametrize("env", [{}, {"STUDENT_ID": ""}])
 def test_missing_student_id_is_a_clear_error(env):
     with pytest.raises(ValueError, match="STUDENT_ID is not set"):
@@ -85,6 +115,8 @@ def test_shares_outside_0_to_1_are_rejected(name, value):
         ("SPEED", "inf"),
         ("BATCH_SIZE", "0"),
         ("BATCH_SIZE", "2.5"),
+        ("DB_PORT", "0"),
+        ("DB_PORT", "postgres"),
     ],
 )
 def test_bad_values_are_reported_by_name(name, value):
