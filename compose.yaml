@@ -1,0 +1,98 @@
+# `docker compose up` starts everything from a fresh clone. No password is in Git:
+# db-password makes one on the first start, and PostgreSQL and the app read it.
+name: traffic-pipeline
+
+# Shared by the services that run our own code.
+x-app: &app
+  build: .
+  image: traffic-pipeline
+  environment:
+    # The window size and allowed lateness come from the student ID (mod 3).
+    STUDENT_ID: ${STUDENT_ID:?set your student ID}
+    SEED: ${SEED:-}
+    SPEED: ${SPEED:-}
+    LATE_SHARE: ${LATE_SHARE:-}
+    EXPIRED_SHARE: ${EXPIRED_SHARE:-}
+    MALFORMED_SHARE: ${MALFORMED_SHARE:-}
+    BATCH_SIZE: ${BATCH_SIZE:-}
+  volumes:
+    - db-secret:/secrets:ro
+
+services:
+  db-password:
+    image: postgres:16
+    entrypoint: [bash, -c]
+    command:
+      - |
+        set -eu
+        [ -s /secrets/db_password ] && exit 0
+        head -c 24 /dev/urandom | base64 > /secrets/db_password.new
+        chmod 444 /secrets/db_password.new  # the app runs as another user
+        mv /secrets/db_password.new /secrets/db_password
+    volumes:
+      - db-secret:/secrets
+    network_mode: none
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: traffic
+      POSTGRES_DB: traffic
+      POSTGRES_PASSWORD_FILE: /secrets/db_password
+    volumes:
+      - db-secret:/secrets:ro
+      - postgres-data:/var/lib/postgresql/data
+    depends_on:
+      db-password:
+        condition: service_completed_successfully
+    healthcheck:
+      # -h asks over TCP, which only the real server listens on, not the temporary one
+      # that runs while the database is first set up.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, traffic, -d, traffic]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:4.3.2
+    environment:
+      # One node that is both broker and controller (KRaft mode, no ZooKeeper).
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      # Kafka's own topics default to 3 copies, which one broker cannot hold.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # init creates the topic with 3 partitions, and nothing else may create one.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: [CMD-SHELL, /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null]
+      interval: 10s
+      timeout: 15s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  init:
+    <<: *app
+    command: [init]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
+volumes:
+  db-secret:
+  postgres-data:
+  kafka-data:

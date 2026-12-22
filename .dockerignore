@@ -1,0 +1,8 @@
+# The build sees only what the image needs: never .env, Git history or notes.
+*
+!pyproject.toml
+!src
+!data
+!migrations
+**/__pycache__
+**/*.egg-info
