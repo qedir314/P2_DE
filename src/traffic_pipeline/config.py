@@ -1,6 +1,7 @@
 """Settings, read from environment variables."""
 
 import math
+import re
 from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
@@ -38,7 +39,7 @@ def window_settings(student_id: int) -> WindowSettings:
 
 def load_settings(env: Mapping[str, str]) -> Settings:
     """Read the settings from `env`, normally os.environ. Raise ValueError on a bad value."""
-    student_id = _whole_number(env, "STUDENT_ID", default=None, minimum=1)
+    student_id = _student_id(env)
     return Settings(
         student_id=student_id,
         window=window_settings(student_id),
@@ -60,20 +61,27 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     )
 
 
-def _whole_number(
-    env: Mapping[str, str], name: str, default: int | None, minimum: int | None = None
-) -> int:
-    """An integer of at least `minimum`. With no default, the variable is required."""
+def _student_id(env: Mapping[str, str]) -> int:
+    """The number in the student ID, which is required. A letter before it doesn't count."""
+    text = env.get("STUDENT_ID")
+    if not text:
+        raise ValueError("STUDENT_ID is not set")
+    found = re.fullmatch(r"[A-Za-z]?([0-9]+)", text)
+    if not found or int(found[1]) < 1:
+        raise ValueError(f"STUDENT_ID must be a number, or a letter and a number, got {text!r}")
+    return int(found[1])
+
+
+def _whole_number(env: Mapping[str, str], name: str, default: int, minimum: int) -> int:
+    """An integer of at least `minimum`."""
     text = env.get(name)
     if not text:
-        if default is None:
-            raise ValueError(f"{name} is not set")
         return default
     try:
         value = int(text)
     except ValueError:
         raise ValueError(f"{name} must be a whole number, got {text!r}") from None
-    if minimum is not None and value < minimum:
+    if value < minimum:
         raise ValueError(f"{name} must be at least {minimum}, got {value}")
     return value
 

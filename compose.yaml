@@ -7,8 +7,9 @@ x-app: &app
   build: .
   image: traffic-pipeline
   environment:
-    # The window size and allowed lateness come from the student ID (mod 3).
-    STUDENT_ID: ${STUDENT_ID:?set your student ID}
+    # Its remainder after dividing by 3 sets the windows: 2, so 120 s with 60 s allowed
+    # lateness.
+    STUDENT_ID: ${STUDENT_ID:-M2026200722}
     SEED: ${SEED:-}
     SPEED: ${SPEED:-}
     LATE_SHARE: ${LATE_SHARE:-}
