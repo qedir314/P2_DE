@@ -1,0 +1,5 @@
+# LF everywhere, so scripts copied into containers keep working on a Windows checkout
+* text=auto eol=lf
+
+*.gz binary
+*.pdf binary
