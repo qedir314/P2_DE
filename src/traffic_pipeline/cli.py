@@ -2,14 +2,18 @@
 
 import argparse
 import os
+import signal
+import threading
 import time
 from collections.abc import Iterable
 from pathlib import Path
 
-from confluent_kafka import Producer
+from confluent_kafka import Consumer, Producer
 from confluent_kafka.admin import AdminClient
 
+from traffic_pipeline import health
 from traffic_pipeline.config import Settings, load_settings
+from traffic_pipeline.consumer.loop import GROUP_ID, consumer_config, crash_after, run
 from traffic_pipeline.db.connection import connect
 from traffic_pipeline.db.migrate import migrate
 from traffic_pipeline.producer.faults import (
@@ -36,6 +40,7 @@ def main(argv: list[str] | None = None) -> None:
     generate = commands.add_parser("generate", help="write events.jsonl and replay.jsonl")
     generate.add_argument("--out", type=Path, default=Path(), help="folder to write into")
     commands.add_parser("init", help="create the database tables and the Kafka topic")
+    commands.add_parser("consume", help="count events from Kafka into PostgreSQL until stopped")
     replay_command = commands.add_parser("replay", help="write replay.jsonl and send it to Kafka")
     replay_command.add_argument("--data", type=Path, default=Path(), help="folder for the files")
     burst_command = commands.add_parser("burst", help="send malformed messages all at once")
@@ -51,6 +56,8 @@ def main(argv: list[str] | None = None) -> None:
                 _generate(settings, arguments.out)
             case "init":
                 _init(settings)
+            case "consume":
+                _consume(settings)
             case "replay":
                 _replay(settings, arguments.data)
             case "burst":
@@ -75,6 +82,29 @@ def _init(settings: Settings) -> None:
     admin = AdminClient({"bootstrap.servers": settings.kafka_servers})
     created = ensure_topic(admin, settings.topic)
     print(f"topic {settings.topic}: {'created' if created else 'already there'}")
+
+
+def _consume(settings: Settings) -> None:
+    health.HEARTBEAT.unlink(missing_ok=True)  # one from before a restart would look alive
+    stop = threading.Event()
+    for number in (signal.SIGTERM, signal.SIGINT):  # finish the batch in hand, then exit
+        signal.signal(number, lambda *_: stop.set())
+    with connect(settings) as conn:
+        consumer = Consumer(consumer_config(settings.kafka_servers))
+        consumer.subscribe([settings.topic])
+        print(f"reading {settings.topic} as group {GROUP_ID}")
+        try:
+            run(
+                consumer,
+                conn,
+                settings.window,
+                settings.batch_size,
+                stop,
+                crash_after(settings.crash_after_batches),
+            )
+        finally:
+            consumer.close()  # leaves the group, so a restart gets the partitions at once
+    print("stopped")
 
 
 def _replay(settings: Settings, data: Path) -> None:

@@ -16,6 +16,7 @@ x-app: &app
     EXPIRED_SHARE: ${EXPIRED_SHARE:-}
     MALFORMED_SHARE: ${MALFORMED_SHARE:-}
     BATCH_SIZE: ${BATCH_SIZE:-}
+    CRASH_AFTER_BATCHES: ${CRASH_AFTER_BATCHES:-}
   volumes:
     - db-secret:/secrets:ro
 
@@ -95,6 +96,24 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+
+  # Counts the events into PostgreSQL. It keeps nothing to itself, so it can be killed at any
+  # moment and started again.
+  consumer:
+    <<: *app
+    command: [consume]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      # The loop touches a file; unhealthy means it has stopped going round, for example
+      # while it waits for the database.
+      test: [CMD, python, -m, traffic_pipeline.health]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s # connect waits up to 30 s for PostgreSQL
+    restart: unless-stopped
 
   # Writes the replay file, sends it to Kafka and exits.
   producer:

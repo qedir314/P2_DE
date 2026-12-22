@@ -1,9 +1,15 @@
 import gzip
+import signal
+from contextlib import nullcontext
 from datetime import UTC, datetime
 
+import psycopg
 import pytest
 
+from traffic_pipeline import health
 from traffic_pipeline.cli import main
+from traffic_pipeline.config import window_settings
+from traffic_pipeline.consumer.loop import consumer_config
 from traffic_pipeline.core.models import Rejection
 from traffic_pipeline.core.validation import validate
 from traffic_pipeline.producer.replay_file import read_replay
@@ -140,3 +146,77 @@ def test_burst_needs_a_count_of_at_least_one(out, kafka, capsys, count):
     assert stop.value.code == 2
     assert "argument --count" in capsys.readouterr().err
     assert kafka.sent == []
+
+
+@pytest.fixture
+def consume(out, monkeypatch, tmp_path):
+    """Fakes for Kafka, the database, the loop and the signals. Returns what they got."""
+    got = {"handlers": {}}
+
+    class FakeConsumer:
+        def __init__(self, config):
+            got["config"], got["consumer"], self.closed = config, self, False
+
+        def subscribe(self, topics):
+            got["topics"] = topics
+
+        def close(self):
+            self.closed = True
+
+    def handle(number, handler):
+        got["handlers"][number] = handler
+
+    for name in ("BATCH_SIZE", "CRASH_AFTER_BATCHES"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("traffic_pipeline.cli.Consumer", FakeConsumer)
+    monkeypatch.setattr("traffic_pipeline.cli.connect", lambda settings: nullcontext("database"))
+    monkeypatch.setattr("traffic_pipeline.cli.run", lambda *args: got.update(run=args))
+    monkeypatch.setattr("traffic_pipeline.cli.signal.signal", handle)
+    monkeypatch.setattr(health, "HEARTBEAT", tmp_path / "heartbeat")
+    return got
+
+
+def test_consume_hands_the_loop_kafka_the_database_and_the_settings(consume, monkeypatch):
+    monkeypatch.setenv("BATCH_SIZE", "100")
+    health.HEARTBEAT.touch()  # left from before a restart
+
+    main(["consume"])
+
+    assert consume["config"] == consumer_config("kafka:9092")
+    assert consume["topics"] == ["road-traffic"]
+    consumer, conn, window, batch_size, _, after_db_commit = consume["run"]
+    assert (consumer, conn) == (consume["consumer"], "database")
+    assert (window, batch_size, after_db_commit) == (window_settings(301), 100, None)
+    assert consumer.closed
+    assert not health.HEARTBEAT.exists()
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_signal_tells_the_consumer_loop_to_stop(consume, number):
+    main(["consume"])
+    stop = consume["run"][4]
+    assert not stop.is_set()
+
+    consume["handlers"][number](number, None)
+
+    assert stop.is_set()
+
+
+def test_the_consumer_leaves_the_group_when_the_database_fails(consume, monkeypatch):
+    def fail(*args):
+        raise psycopg.OperationalError("the server closed the connection")
+
+    monkeypatch.setattr("traffic_pipeline.cli.run", fail)
+
+    with pytest.raises(psycopg.OperationalError):
+        main(["consume"])
+
+    assert consume["consumer"].closed
+
+
+def test_crash_after_batches_reaches_the_loop(consume, monkeypatch):
+    monkeypatch.setenv("CRASH_AFTER_BATCHES", "5")
+
+    main(["consume"])
+
+    assert callable(consume["run"][5])
