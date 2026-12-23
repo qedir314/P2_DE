@@ -5,6 +5,7 @@ Kafka sends the batch again and the database skips what it has already saved (db
 """
 
 import os
+import time
 from collections.abc import Callable
 from datetime import timedelta
 
@@ -14,6 +15,7 @@ from traffic_pipeline import health
 from traffic_pipeline.core.models import WindowSettings
 from traffic_pipeline.core.windowing import EPOCH
 from traffic_pipeline.db.store import RawMessage, process_batch
+from traffic_pipeline.stopwatch import Stopwatch
 
 GROUP_ID = "traffic-consumer"
 POLL_S = 1.0  # how long to wait for a full batch before taking a smaller one
@@ -38,22 +40,31 @@ def consumer_config(servers: str) -> dict[str, object]:
 
 
 def run(
-    consumer, conn, settings: WindowSettings, batch_size: int, stop, after_db_commit=None
+    consumer,
+    conn,
+    settings: WindowSettings,
+    batch_size: int,
+    stop,
+    after_db_commit=None,
+    clock=time.perf_counter,
 ) -> None:
     """Save batch after batch until `stop` is set. A batch in hand is always finished."""
     while not stop.is_set():
         health.beat()
+        watch = Stopwatch(clock)
         messages = consumer.consume(num_messages=batch_size, timeout=POLL_S)
         if not messages:
             continue
+        watch.lap("poll")
         batch = [_raw(message) for message in messages]
-        stats = process_batch(conn, batch, settings)  # one database transaction
+        stats = process_batch(conn, batch, settings, watch.lap)  # one database transaction
         if after_db_commit:
             after_db_commit()
         _commit(consumer, _next_offsets(batch))  # only after the database
+        watch.lap("offsets")
         print(
             f"batch: {stats.received} received, {stats.counted} counted, {stats.late} late, "
-            f"{stats.dead} dead, {stats.duplicates} duplicates",
+            f"{stats.dead} dead, {stats.duplicates} duplicates; {watch}",
             flush=True,
         )
 
