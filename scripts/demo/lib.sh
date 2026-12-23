@@ -1,4 +1,5 @@
 # Shared by the scripts in this folder, which show that no interruption changes the results.
+# scripts/bench.sh uses it too.
 #
 # Each script runs in a Compose project of its own, named after the script. So it can start
 # from nothing and remove everything without touching the stack of `docker compose up`.
