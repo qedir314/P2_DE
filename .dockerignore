@@ -4,5 +4,6 @@
 !src
 !data
 !migrations
+!scripts/verify.py
 **/__pycache__
 **/*.egg-info
