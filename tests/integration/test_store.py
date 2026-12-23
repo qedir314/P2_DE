@@ -8,7 +8,6 @@ import os
 import threading
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import psycopg
@@ -17,43 +16,14 @@ from psycopg.conninfo import conninfo_to_dict
 
 from traffic_pipeline.config import load_settings, window_settings
 from traffic_pipeline.db.connection import connect
-from traffic_pipeline.db.migrate import migrate
 from traffic_pipeline.db.store import BatchStats, RawMessage, process_batch
 
 URL = os.environ.get("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL is not set")
-MIGRATIONS = Path(__file__).parents[2] / "migrations"
 
 SETTINGS = window_settings(302)  # 120 s windows, 60 s allowed lateness
 START = datetime(2026, 12, 16, 14, tzinfo=UTC)  # a window starts here
 SENT = datetime(2026, 12, 23, tzinfo=UTC)  # long after the events happened
-
-
-@pytest.fixture
-def open_db():
-    """Opens connections that share one new, migrated schema. All of it is removed afterwards."""
-    schema = f"test_{uuid4().hex}"
-    opened = []
-
-    def open_connection():
-        options = f"-c search_path={schema} -c timezone=UTC"
-        opened.append(psycopg.connect(URL, autocommit=True, options=options))
-        return opened[-1]
-
-    with psycopg.connect(URL, autocommit=True) as admin:
-        admin.execute(f"CREATE SCHEMA {schema}")
-        try:
-            migrate(open_connection(), MIGRATIONS)
-            yield open_connection
-        finally:
-            for connection in opened:
-                connection.close()
-            admin.execute(f"DROP SCHEMA {schema} CASCADE")
-
-
-@pytest.fixture
-def conn(open_db):
-    return open_db()
 
 
 def event_id(station, second):
