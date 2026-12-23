@@ -16,11 +16,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# For scripts/verify.py only. The pipeline itself never imports Pandas.
+verify = ["pandas>=3,<4"]
 dev = [
     "pre-commit>=4,<5",
     "pytest>=9,<10",
     # keep in step with the ruff rev in .pre-commit-config.yaml
     "ruff==0.17.8",
+    "traffic-pipeline[verify]",
 ]
 
 [tool.setuptools.packages.find]

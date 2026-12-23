@@ -125,6 +125,19 @@ services:
       init:
         condition: service_completed_successfully
 
+  # Recomputes the results from the replay file with Pandas and compares them. The profile
+  # keeps it out of `docker compose up`: docker compose run --rm verify --wait 120
+  verify:
+    <<: *app
+    profiles: [verify]
+    entrypoint: [python, scripts/verify.py]
+    volumes:
+      - db-secret:/secrets:ro
+      - replay-data:/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   db-secret:
   postgres-data:
