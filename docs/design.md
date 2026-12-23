@@ -1,5 +1,120 @@
 # Design
 
+This document answers the four design questions and reports the [measurements](#measurements). The
+links to the code open the exact lines, in the version of 23 December 2026. The
+[README](../README.md) describes the pipeline itself.
+
+## 1. Why this partition count and message key, and what ordering does it guarantee?
+
+**The key is the station ID, and there are 3 partitions.**
+
+*Key.* Windows and watermarks are kept per station, so the events of one station have to stay in
+order, and nothing else does. Kafka only keeps order inside a partition, and it always puts the same
+key into the same partition. So the station is the natural key.
+
+*Partitions.* Each partition can have one consumer, so 3 partitions allow up to 3 consumers. One
+would leave no room to grow. Many more would not help: there are only 20 stations, and one consumer
+already handles far more than the sensors send. The split is not even. The partitions hold 7, 8 and 5
+stations.
+
+*Guarantee.* The consumer reads the events of a station in the order in which they were sent. There
+is no order between stations, and none is needed. This is the order of sending, not of event time:
+the producer sends some events late on purpose, and the lateness rule deals with them.
+
+Two things protect the order. The producer is idempotent, so a retry can't write a message twice or
+swap two messages. And the topic is created with exactly 3 partitions, with automatic creation
+turned off. Adding partitions later would move stations to other partitions and break their order.
+
+**In the code:** the partition count in [topic.py, line 8][partitions], the key in
+[replay.py, line 65][key], the idempotent producer in [replay.py, line 18][idempotent], and automatic
+creation turned off in [compose.yaml, line 79][autocreate].
+
+## 2. What happens if the consumer is killed after the database write but before the offset commit?
+
+**Kafka sends the batch again, the consumer recognises every event in it, and the results don't
+change.**
+
+Kafka still has the old offset, so after the restart the consumer gets the same batch once more. But
+the IDs of these events are already in `processed_events`: they were saved in the same transaction as
+the results. The consumer drops every event whose ID is known, so nothing is counted twice.
+
+**The line that makes this safe is [store.py, line 61][skip]:**
+
+```python
+new = [event for event_id, (event, _) in arrived.items() if event_id not in known]
+```
+
+It works because of two other places:
+
+- The IDs are saved in the same transaction as the results ([store.py, lines 55 to 79][transaction]).
+  Either both are there or neither is.
+- The offsets are committed only after that transaction ([loop.py, lines 60 to 63][order]). The other
+  way round, a crash in between would lose the batch.
+
+An upsert by window and station is not enough by itself, because a window is spread over many batches.
+Suppose 6 of a window's 10 events are saved and the consumer dies. If it kept its counts in memory, it
+would restart at 0, count the other 4 and overwrite the 6. If it added to the stored count instead, it
+would add the 6 again when Kafka repeats them. So the consumer keeps nothing in memory between
+batches. It continues from the stored total and skips the IDs it knows.
+
+If the consumer is killed before the database commit, PostgreSQL rolls everything back, and the
+repeated batch is processed as if it were new.
+
+**Tested:** [`crash_before_offset_commit.sh`](../scripts/demo/crash_before_offset_commit.sh) stops the
+consumer three times exactly between the two commits. The log shows a repeated batch with
+`0 counted, 492 duplicates`, and the final tables have the same checksums as a run without a crash.
+
+## 3. How does the pipeline decide that a window is closed, and what happens to an event after that?
+
+**A window is closed once its end is at or before the station's watermark. The watermark is the
+newest event time of that station minus the allowed lateness of 60 s.**
+
+For example, the window from 14:00:00 to 14:02:00 closes when the station sends an event from
+14:03:00 or later. Only event times count, never the clock, so every run decides the same.
+
+| An event for that window arrives | What happens |
+| --- | --- |
+| before the station has sent one from 14:03:00 or later | it is counted in the window, even if it is late |
+| after that | it goes to `late_events`, and the result does not change |
+
+`late_events` keeps the whole event, the window it belongs to, and the station's newest event time at
+that moment. So it is possible to see later why it was too late.
+
+Each station has its own watermark because Kafka keeps no order between partitions. With one
+watermark for all, a fast partition could close the windows of a slow one, and the result would
+depend on which partition was read first.
+
+This has a cost: if a station goes silent, its last window never closes. The row is still correct,
+because results are written after every batch and not only when a window closes.
+
+**In the code:** the rule in [windowing.py, line 33][closed], the decision for each event in
+[windowing.py, lines 50 to 60][fold], and saving late events in [store.py, lines 157 to 166][late].
+
+## 4. What delivery guarantee does the pipeline provide, and how would I strengthen it?
+
+**Kafka delivers each message at least once, and each event changes the results exactly once.**
+
+- *At least once*, because offsets are committed by hand and only after the database
+  ([loop.py, line 34][manual] and [line 63][commit]).
+- *Exactly once in the results*, because known IDs are skipped
+  ([the table][ids] and [the line that fills it][saveids]). This also covers a producer that runs
+  twice, which transactions in Kafka alone would not.
+
+The guarantee has limits:
+
+- **It covers the tables in PostgreSQL.** Another system fed by the consumer could see an event twice.
+- **Dead letters are different.** A broken message may have no readable ID, so it is identified by its
+  place in Kafka. Reading it again changes nothing, but replaying the file adds new rows.
+
+What I would change, most important first:
+
+| Weak point | Improvement |
+| --- | --- |
+| There is one Kafka broker, with one copy of each message ([topic.py, line 13][replicas]). If its disk fails, messages are lost. | Three brokers, 3 copies and `min.insync.replicas=2`. The producer already waits for every copy that is up to date (`acks=all`). |
+| Kafka deletes messages after 7 days by default. A consumer that is down for longer would miss them. | Keep messages longer, and raise an alarm when the consumer falls behind. |
+| There is one PostgreSQL server, and it holds all results and all state. | A replica and regular backups. |
+| `processed_events` grows forever. | Delete IDs that are older than Kafka keeps its messages. A duplicate from a much later replay would then no longer be recognised. |
+
 ## Measurements
 
 **One consumer saves about 30,000 messages per second** with the default batch size of 500: the
@@ -104,3 +219,19 @@ consumer used 9.1 s of CPU time and PostgreSQL 4.0 s.
 python scripts/fetch_data.py --hours 12 18   # once, about 17 MB from digitraffic.fi
 RUNS=5 bash scripts/bench.sh                 # about 10 minutes
 ```
+
+[partitions]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/topic.py#L8
+[key]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/producer/replay.py#L65
+[idempotent]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/producer/replay.py#L18
+[autocreate]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/compose.yaml#L79
+[skip]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/db/store.py#L61
+[transaction]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/db/store.py#L55-L79
+[order]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/consumer/loop.py#L60-L63
+[closed]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/core/windowing.py#L33
+[fold]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/core/windowing.py#L50-L60
+[late]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/db/store.py#L157-L166
+[manual]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/consumer/loop.py#L34
+[commit]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/consumer/loop.py#L63
+[ids]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/migrations/001_tables.sql#L41-L44
+[saveids]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/db/store.py#L76-L79
+[replicas]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/topic.py#L13
