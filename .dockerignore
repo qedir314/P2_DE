@@ -3,6 +3,7 @@
 !pyproject.toml
 !src
 !data
+data/tms_2026-12-16_12-18.csv.gz
 !migrations
 !scripts/verify.py
 **/__pycache__
