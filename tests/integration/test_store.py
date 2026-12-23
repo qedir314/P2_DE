@@ -6,6 +6,8 @@ which is dropped afterwards.
 import json
 import os
 import threading
+import time
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -15,6 +17,7 @@ import pytest
 from psycopg.conninfo import conninfo_to_dict
 
 from traffic_pipeline.config import load_settings, window_settings
+from traffic_pipeline.db import store
 from traffic_pipeline.db.connection import connect
 from traffic_pipeline.db.store import BatchStats, RawMessage, process_batch
 
@@ -254,6 +257,55 @@ def test_two_consumers_counting_in_one_window_lose_nothing(open_db):
     thread.join(timeout=10)
 
     assert windows(first) == {(0, "tms-101"): (3, Decimal(240), Decimal("80.0000"))}
+
+
+def seconds_by_work(conn):
+    """Process a batch and add up the time it reports for each kind of work."""
+    spent, last = Counter(), time.perf_counter()
+
+    def lap(work):
+        nonlocal last
+        now = time.perf_counter()
+        spent[work] += now - last
+        last = now
+
+    process_batch(conn, messages(*mixed_batch()), SETTINGS, lap)
+    assert set(spent) == {"python", "database"}
+    return spent
+
+
+def test_the_commit_counts_as_database_time(conn):
+    # A trigger that takes 0.3 s during COMMIT, when every statement has already finished.
+    conn.execute("""
+        CREATE FUNCTION wait() RETURNS trigger LANGUAGE plpgsql AS
+        'BEGIN PERFORM pg_sleep(0.3); RETURN NULL; END';
+        CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON entity_watermarks
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+        WHEN (new.entity_id = 'tms-101') EXECUTE FUNCTION wait()
+    """)
+
+    spent = seconds_by_work(conn)
+
+    assert spent["database"] >= 0.3
+    assert spent["python"] < 0.1
+
+
+@pytest.mark.parametrize("function", ["validate", "window_start", "fold"])
+def test_our_own_work_does_not_count_as_database_time(conn, monkeypatch, function):
+    original, calls = getattr(store, function), []
+
+    def slow(*args):
+        if not calls:
+            calls.append(True)
+            time.sleep(0.3)
+        return original(*args)
+
+    monkeypatch.setattr(store, function, slow)
+
+    spent = seconds_by_work(conn)
+
+    assert spent["python"] >= 0.3
+    assert spent["database"] < 0.3
 
 
 def test_the_app_connects_in_utc(tmp_path):

@@ -1,0 +1,57 @@
+== Load six hours of traffic into Kafka
+393560 messages
+
+== Every setup 5 time(s): ms per batch and share of the time
+ size consumers   msgs/s  seconds        poll      python    database     offsets       other
+  100         1    15866     24.8   0.03   0%   1.05  17%   4.13  65%   1.00  16%   0.10   2%
+  500         1    30092     13.1   0.21   1%   5.71  34%   9.28  56%   1.32   8%   0.10   1%
+ 2000         1    34817     11.3   1.08   2%  27.86  49%  26.50  46%   1.87   3%   0.12   0%
+  500         3    56204      7.0   2.34   9%   5.52  21%   8.92  33%   1.06   4%   8.84  33%
+  100         1    13103     30.0   0.07   1%   1.29  17%   5.27  69%   0.90  12%   0.09   1%
+  500         1    30949     12.7   0.21   1%   5.87  36%   9.01  56%   0.99   6%   0.08   0%
+ 2000         1    31613     12.4   1.34   2%  30.32  48%  29.49  47%   1.99   3%   0.13   0%
+  500         3    46126      8.5   2.31   7%   7.19  22%  11.27  35%   1.13   3%  10.62  33%
+  100         1    12497     31.5   0.08   1%   1.36  17%   5.54  69%   0.93  12%   0.09   1%
+  500         1    26546     14.8   0.25   1%   6.75  36%  10.59  56%   1.14   6%   0.10   1%
+ 2000         1    40831      9.6   0.95   2%  23.35  48%  23.06  47%   1.52   3%   0.11   0%
+  500         3    58016      6.8   2.34   9%   5.36  21%   8.13  31%   0.83   3%   9.19  36%
+  100         1    15524     25.3   0.04   1%   1.09  17%   4.45  69%   0.77  12%   0.09   1%
+  500         1    32285     12.2   0.19   1%   5.56  36%   8.71  56%   0.94   6%   0.08   1%
+ 2000         1    45901      8.5   0.81   2%  21.03  48%  20.33  47%   1.32   3%   0.08   0%
+  500         3    55857      7.0   2.40   9%   5.77  21%   9.08  34%   0.95   4%   8.66  32%
+  100         1    14127     27.9   0.06   1%   1.20  17%   4.89  69%   0.85  12%   0.09   1%
+  500         1    26428     14.9   0.26   1%   6.79  36%  10.62  56%   1.15   6%   0.10   1%
+ 2000         1    48536      8.1   0.78   2%  19.92  48%  19.18  47%   1.23   3%   0.09   0%
+  500         3    52275      7.5   2.40   8%   6.72  23%  10.16  35%   1.02   4%   8.41  29%
+
+== The median run of each setup
+ size consumers   msgs/s  seconds        poll      python    database     offsets       other
+  100         1    14127     27.9   0.06   1%   1.20  17%   4.89  69%   0.85  12%   0.09   1%
+  500         1    30092     13.1   0.21   1%   5.71  34%   9.28  56%   1.32   8%   0.10   1%
+ 2000         1    40831      9.6   0.95   2%  23.35  48%  23.06  47%   1.52   3%   0.11   0%
+  500         3    55857      7.0   2.40   9%   5.77  21%   9.08  34%   0.95   4%   8.66  32%
+
+== One more run, batch size 500: what PostgreSQL itself is busy with, in seconds
+PostgreSQL is back
+ size consumers   msgs/s  seconds        poll      python    database     offsets       other
+  500         1    29611     13.3   0.21   1%   5.90  35%   9.65  57%   1.03   6%   0.09   1%
+
+   0.98 INSERT INTO processed_events (event_id) SELECT unnest($1::uuid[])
+   0.60 SELECT event_id FROM processed_events WHERE event_id = ANY($1)
+   0.16 SELECT window_start, entity_id, event_count, sum_speed FROM window_res
+   0.11 INSERT INTO window_results (window_start, entity_id, window_end, event
+   0.06 INSERT INTO dead_letters (topic, kafka_partition, kafka_offset, payloa
+   2.15 all statements
+   0.85 flushing commits to disk
+   9.10 CPU time of the consumer
+   4.03 CPU time of PostgreSQL
+
+== All runs gave the same results. Are they right?
+window_results 3600 3a563b713d5768ea026826cc322639ef
+late_events 7831 fd550651d0aab67a407d6396e9066b97
+dead_letters 7872
+expected: 3600 windows, 377857 counted events, 7831 late events, 7872 dead letters
+database: 3600 windows, 377857 counted events, 7831 late events, 7872 dead letters
+0 differences
+
+== PASSED: bench.sh

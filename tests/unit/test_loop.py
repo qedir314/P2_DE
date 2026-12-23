@@ -75,7 +75,7 @@ def log(monkeypatch):
     """What happened, in order. The database and the heartbeat file are replaced."""
     happened = []
 
-    def process_batch(conn, messages, settings):
+    def process_batch(conn, messages, settings, lap):
         happened.append(("database", list(messages)))
         return BatchStats(len(messages), len(messages), 0, 0, 0)
 
@@ -100,7 +100,7 @@ def test_offset_is_committed_only_after_the_database(log, stop):
 
 
 def test_offset_is_not_committed_when_the_database_fails(log, stop, monkeypatch):
-    def fail(conn, messages, settings):
+    def fail(conn, messages, settings, lap):
         raise psycopg.OperationalError("the server closed the connection")
 
     monkeypatch.setattr(loop, "process_batch", fail)
@@ -207,6 +207,43 @@ def test_the_heartbeat_goes_on_while_there_is_nothing_to_read(log, stop, monkeyp
     run(FakeConsumer(stop, log, [], [], []), None, SETTINGS, 500, stop)
 
     assert len(beats) == 4  # one before each of the four reads
+
+
+def test_each_batch_logs_where_its_time_went(log, stop, monkeypatch, capsys):
+    now = 0.0
+
+    def spend(milliseconds):
+        nonlocal now
+        now += milliseconds / 1000
+
+    class SlowConsumer(FakeConsumer):
+        def consume(self, num_messages, timeout):
+            spend(10)
+            return super().consume(num_messages, timeout)
+
+        def commit(self, offsets, asynchronous):
+            spend(4)
+
+    def process_batch(conn, messages, settings, lap):
+        spend(2)
+        lap("python")
+        spend(30)
+        lap("database")
+        spend(0.5)
+        lap("python")
+        return BatchStats(5, 2, 1, 1, 1)
+
+    monkeypatch.setattr(loop, "process_batch", process_batch)
+    consumer = SlowConsumer(stop, log, [FakeMessage(0, 5)], [], [FakeMessage(0, 6)])
+
+    run(consumer, None, SETTINGS, 500, stop, clock=lambda: now)
+
+    # The same for both: the empty read between them is not part of the second one.
+    line = (
+        "batch: 5 received, 2 counted, 1 late, 1 dead, 1 duplicates; "
+        "poll 10.0 ms, python 2.5 ms, database 30.0 ms, offsets 4.0 ms"
+    )
+    assert capsys.readouterr().out.splitlines() == [line, line]
 
 
 def test_the_crash_comes_right_after_the_nth_database_commit():

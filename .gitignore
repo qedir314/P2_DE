@@ -17,6 +17,9 @@ dist/
 events.jsonl
 replay.jsonl
 
+# Six hours of road data for scripts/bench.sh, made by scripts/fetch_data.py
+data/tms_2026-12-16_12-18.csv.gz
+
 # Personal notes and the course brief stay out of the repository
 P2_DE_vault/
 P2_Data_Engineering.pdf

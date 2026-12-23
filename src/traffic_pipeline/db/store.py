@@ -6,7 +6,7 @@ saved is skipped. So reading a batch again, after a crash or because the produce
 changes no result.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import NamedTuple
 from uuid import UUID
@@ -32,8 +32,16 @@ class BatchStats(NamedTuple):
     duplicates: int
 
 
-def process_batch(conn, messages: Sequence[RawMessage], settings: WindowSettings) -> BatchStats:
-    """Judge the messages and save the outcome. Nothing is saved if anything fails."""
+def process_batch(
+    conn,
+    messages: Sequence[RawMessage],
+    settings: WindowSettings,
+    lap: Callable[[str], None] = lambda work: None,
+) -> BatchStats:
+    """Judge the messages and save the outcome. Nothing is saved if anything fails.
+
+    `lap` is told what the time since its last call was spent on (see stopwatch.py).
+    """
     arrived: dict[UUID, tuple[Event, RawMessage]] = {}  # in arrival order, one per event ID
     dead: list[tuple[RawMessage, Rejection]] = []
     for message in messages:
@@ -42,18 +50,24 @@ def process_batch(conn, messages: Sequence[RawMessage], settings: WindowSettings
             dead.append((message, judged))
         else:
             arrived.setdefault(judged.event_id, (judged, message))
+    lap("python")
 
     with conn.transaction():
         # The locks come first: nothing read below can change until this batch is saved.
         stations = sorted({event.entity_id for event, _ in arrived.values()})
         watermarks = _lock_stations(conn, stations)
         known = _already_processed(conn, list(arrived))
+        lap("database")
         new = [event for event_id, (event, _) in arrived.items() if event_id not in known]
         windows = {
             WindowKey(window_start(event.event_time, settings.size), event.entity_id)
             for event in new
         }
-        result = fold(new, _stored_windows(conn, list(windows)), watermarks, settings)
+        lap("python")
+        stored = _stored_windows(conn, list(windows))
+        lap("database")
+        result = fold(new, stored, watermarks, settings)
+        lap("python")
 
         _save_windows(conn, result.windows, settings)
         _save_watermarks(conn, result.watermarks)
@@ -63,6 +77,7 @@ def process_batch(conn, messages: Sequence[RawMessage], settings: WindowSettings
             "INSERT INTO processed_events (event_id) SELECT unnest(%s::uuid[])",
             [[event.event_id for event in new]],
         )
+    lap("database")  # after the block, so that the commit is included
 
     valid = len(messages) - len(dead)
     return BatchStats(
