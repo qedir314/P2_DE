@@ -127,7 +127,7 @@ def test_stop_signal_finishes_the_current_batch(log, stop):
 
 
 def test_messages_reach_the_database_as_they_are(log, stop):
-    batch = [FakeMessage(1, 7, b"\xff"), FakeMessage(1, 8, None, (TIMESTAMP_NOT_AVAILABLE, -1))]
+    batch = [FakeMessage(1, 7, b"\xff"), FakeMessage(1, 8, None, (TIMESTAMP_NOT_AVAILABLE, 0))]
 
     run(FakeConsumer(stop, log, batch), None, SETTINGS, 500, stop)
 
@@ -138,6 +138,21 @@ def test_messages_reach_the_database_as_they_are(log, stop):
             RawMessage("road-traffic", 1, 8, None, None),
         ],
     )
+
+
+@pytest.mark.parametrize(
+    "milliseconds",
+    [-1, -86_400_000, 10**15, 2**62],
+    ids=["not set", "before 1970", "after the year 9999", "too large to calculate with"],
+)
+def test_an_impossible_timestamp_does_not_stop_the_consumer(log, stop, milliseconds):
+    strange = FakeMessage(0, 5, timestamp=(TIMESTAMP_CREATE_TIME, milliseconds))
+
+    run(FakeConsumer(stop, log, [strange, FakeMessage(0, 6)]), None, SETTINGS, 500, stop)
+
+    # It counts as a message without a timestamp, which becomes a dead letter.
+    assert [message.sent_at for message in log[0][1]] == [None, SENT]
+    assert log[1] == ("offsets", [("road-traffic", 0, 7)], False)
 
 
 def test_batches_are_as_large_as_asked_and_an_empty_one_is_skipped(log, stop):

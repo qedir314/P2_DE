@@ -20,7 +20,7 @@ class RawMessage(NamedTuple):  # keeps confluent_kafka out of this module
     topic: str
     partition: int
     offset: int
-    sent_at: datetime | None  # the Kafka timestamp
+    sent_at: datetime | None  # the Kafka timestamp, if it is usable
     value: bytes | None
 
 
@@ -91,7 +91,7 @@ def process_batch(
 
 def _judge(message: RawMessage) -> Event | Rejection:
     if message.sent_at is None:  # without it an event from the future can't be told apart
-        return Rejection("no_timestamp", "the message has no Kafka timestamp")
+        return Rejection("no_timestamp", "the message has no usable Kafka timestamp")
     return validate(message.value, message.sent_at)
 
 

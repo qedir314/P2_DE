@@ -7,7 +7,7 @@ Kafka sends the batch again and the database skips what it has already saved (db
 import os
 import time
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from confluent_kafka import TIMESTAMP_NOT_AVAILABLE, KafkaError, KafkaException, TopicPartition
 
@@ -102,13 +102,24 @@ def crash_after(batches: int, stop_process=os._exit) -> Callable[[], None] | Non
 def _raw(message) -> RawMessage:
     if message.error():  # stop here rather than commit past something that wasn't read
         raise KafkaException(message.error())
-    kind, milliseconds = message.timestamp()
-    sent_at = None
-    if kind != TIMESTAMP_NOT_AVAILABLE:
-        sent_at = EPOCH + timedelta(milliseconds=milliseconds)
     return RawMessage(
-        message.topic(), message.partition(), message.offset(), sent_at, message.value()
+        message.topic(), message.partition(), message.offset(), _sent_at(message), message.value()
     )
+
+
+def _sent_at(message) -> datetime | None:
+    """The Kafka timestamp, or None if it is missing or impossible.
+
+    Any client can set it, and an error here would stop the consumer at the same message
+    after every restart.
+    """
+    kind, milliseconds = message.timestamp()
+    if kind == TIMESTAMP_NOT_AVAILABLE or milliseconds < 0:
+        return None
+    try:
+        return EPOCH + timedelta(milliseconds=milliseconds)
+    except OverflowError:  # after the year 9999
+        return None
 
 
 def _next_offsets(batch: list[RawMessage]) -> list[TopicPartition]:
