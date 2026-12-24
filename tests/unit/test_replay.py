@@ -130,9 +130,10 @@ def test_a_full_queue_is_waited_out(fake_producer):
     assert sum(timeout > 0 for timeout in producer.polls) == 3  # it waits, not spins
 
 
-def test_the_producer_is_idempotent_and_waits_for_the_broker_to_store():
+def test_the_producer_never_reorders_and_never_gives_up_on_a_message():
     assert producer_config("kafka:9092") == {
         "bootstrap.servers": "kafka:9092",
         "enable.idempotence": True,
         "acks": "all",
+        "message.timeout.ms": 0,  # no limit
     }

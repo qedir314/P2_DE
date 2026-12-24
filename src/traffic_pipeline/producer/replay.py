@@ -15,7 +15,14 @@ class DeliveryFailed(RuntimeError):
 def producer_config(servers: str) -> dict[str, object]:
     # Idempotence keeps a retry from writing a message twice or out of order, and acks=all
     # means a message only counts as delivered once the broker has stored it.
-    return {"bootstrap.servers": servers, "enable.idempotence": True, "acks": "all"}
+    return {
+        "bootstrap.servers": servers,
+        "enable.idempotence": True,
+        "acks": "all",
+        # Never give up on a message. By default the client drops it after 5 minutes without
+        # Kafka and goes on with newer ones. The next run would then send it out of order.
+        "message.timeout.ms": 0,
+    }
 
 
 def replay(
