@@ -105,7 +105,7 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
-    healthcheck:
+    healthcheck: &heartbeat
       # The loop touches a file; unhealthy means it has stopped going round, for example
       # while it waits for the database.
       test: [CMD, python, -m, traffic_pipeline.health]
@@ -115,10 +115,13 @@ services:
       start_period: 60s # connect waits up to 30 s for PostgreSQL
     restart: unless-stopped
 
-  # Writes the replay file, sends it to Kafka and exits.
+  # Writes the replay file, sends it to Kafka and exits. Without Kafka it waits.
   producer:
     <<: *app
     command: [replay, --data, /data]
+    # The same file, touched whenever Kafka confirms a message. db-password and init have no
+    # healthcheck: they only run for a moment, and the next service needs their exit code.
+    healthcheck: *heartbeat
     volumes:
       - replay-data:/data # replaces the list above: the producer needs no password
     depends_on:

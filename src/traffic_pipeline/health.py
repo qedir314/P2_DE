@@ -1,7 +1,8 @@
 """A heartbeat file for healthchecks.
 
-A long-running service calls `beat` in its loop. `python -m traffic_pipeline.health` exits
-with 0 while the last beat is recent, so a service that hangs shows up as unhealthy.
+The consumer calls `beat` in its loop, and the producer whenever Kafka confirms a message.
+`python -m traffic_pipeline.health` exits with 0 while the last beat is recent, so a service
+that gets no further shows up as unhealthy.
 """
 
 import sys

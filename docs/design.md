@@ -1,7 +1,7 @@
 # Design
 
 This document answers the four design questions and reports the [measurements](#measurements). The
-links to the code open the exact lines, in the version of 23 December 2026. The
+links to the code open the exact lines, in the version of 24 December 2026. The
 [README](../README.md) describes the pipeline itself.
 
 ## 1. Why this partition count and message key, and what ordering does it guarantee?
@@ -21,13 +21,19 @@ stations.
 is no order between stations, and none is needed. This is the order of sending, not of event time:
 the producer sends some events late on purpose, and the lateness rule deals with them.
 
-Two things protect the order. The producer is idempotent, so a retry can't write a message twice or
-swap two messages. And the topic is created with exactly 3 partitions, with automatic creation
-turned off. Adding partitions later would move stations to other partitions and break their order.
+Three things protect the order:
+
+- The producer is idempotent, so a retry can't write a message twice or swap two messages.
+- The producer never gives up on a message. If Kafka is down, it waits. By default it would drop a
+  message after 5 minutes and go on with newer ones. The next run would then send the dropped message
+  too late, after the newer ones.
+- The topic is created with exactly 3 partitions, and automatic creation is turned off. Adding
+  partitions later would move stations to other partitions and break their order.
 
 **In the code:** the partition count in [topic.py, line 8][partitions], the key in
-[replay.py, line 65][key], the idempotent producer in [replay.py, line 18][idempotent], and automatic
-creation turned off in [compose.yaml, line 79][autocreate].
+[replay.py, line 74][key], the idempotent producer in [replay.py, line 21][idempotent], the unlimited
+waiting time in [replay.py, line 25][timeout], and automatic creation turned off in
+[compose.yaml, line 79][autocreate].
 
 ## 2. What happens if the consumer is killed after the database write but before the offset commit?
 
@@ -84,8 +90,16 @@ Each station has its own watermark because Kafka keeps no order between partitio
 watermark for all, a fast partition could close the windows of a slow one, and the result would
 depend on which partition was read first.
 
-This has a cost: if a station goes silent, its last window never closes. The row is still correct,
-because results are written after every batch and not only when a window closes.
+The rule has two costs:
+
+- If a station goes silent, its last window never closes. The row is still correct, because results
+  are written after every batch and not only when a window closes.
+- One event with a wrong, later date closes the windows of its station too early. Validation rejects
+  a date only if it is more than 5 minutes after the sending time. In a replay the messages are sent
+  days after the events, so a date that is wrong by one day is accepted. I tried it with the default
+  replay: when the middle event of station `tms-101` was dated a day too late, all 2,859 events after
+  it went to `late_events`. They are not lost, and other stations are not affected. A limit on how
+  far a single event may move the watermark would prevent it.
 
 **In the code:** the rule in [windowing.py, line 33][closed], the decision for each event in
 [windowing.py, lines 50 to 60][fold], and saving late events in [store.py, lines 157 to 166][late].
@@ -162,10 +176,10 @@ Median of 5 runs on 23 December 2026. The full output is in [`bench.txt`](bench.
 
 | Batch size | Consumers | Messages per second | Lowest to highest | poll | python | database | offsets | other |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 100 | 1 | 14,127 | 12,497 to 15,866 | 0% | 17% | 69% | 12% | 1% |
+| 100 | 1 | 14,127 | 12,497 to 15,866 | 1% | 17% | 69% | 12% | 1% |
 | **500** | **1** | **30,092** | 26,428 to 32,285 | 1% | 34% | 56% | 8% | 1% |
 | 2000 | 1 | 40,831 | 31,613 to 48,536 | 2% | 48% | 47% | 3% | 0% |
-| 500 | 3 | 55,857 | 46,126 to 58,016 | 9% | 21% | 34% | 4% | 33% |
+| 500 | 3 | 55,857 | 46,126 to 58,016 | 9% | 21% | 34% | 4% | 32% |
 
 ### What limits it
 
@@ -178,10 +192,10 @@ larger batches help.
 size. With 2,000 messages it already takes as long as the database step.
 
 **PostgreSQL has room left.** Three consumers save 1.9 times as many messages per second as one,
-and the database step takes about as long per batch (8.9 and 9.3 ms). A longer run would gain more.
+and the database step takes about as long per batch (9.1 and 9.3 ms). A longer run would gain more.
 In three extra runs, the second and third consumer began 3 s after the first, which matches Kafka's
 default heartbeat: only then does the first one learn that others have joined. That is most of the
-33% "other". The rest is the wait at the end for the largest partition, which holds 40% of the
+32% "other". The rest is the wait at the end for the largest partition, which holds 40% of the
 messages.
 
 **The table of processed IDs is not the bottleneck.** I expected it to be, because every event adds
@@ -199,8 +213,8 @@ consumer used 9.1 s of CPU time and PostgreSQL 4.0 s.
 
 ### How to make it faster
 
-- **More consumers**, up to one per partition: at least 1.9 times as fast, without any change to
-  the code. The results stay the same.
+- **More consumers**, up to one per partition: about 1.9 times as fast with three, without any
+  change to the code. The results stay the same.
 - **Larger batches:** 1.4 times as fast with 2,000 messages. After a crash, more messages are read
   again.
 - **Fewer round trips** in a transaction would shrink the largest part of the database step. This
@@ -210,7 +224,7 @@ consumer used 9.1 s of CPU time and PostgreSQL 4.0 s.
 
 - Everything runs on one machine, so there is hardly any network delay. With a database elsewhere,
   the fixed cost of a batch would grow.
-- A run saves 378,000 events. The table of processed IDs keeps growing in real use, and once it no
+- A run saves 386,000 event IDs. The table of processed IDs keeps growing in real use, and once it no
   longer fits in memory, looking up IDs would become slower.
 
 ### Repeat it
@@ -220,18 +234,19 @@ python scripts/fetch_data.py --hours 12 18   # once, about 17 MB from digitraffi
 RUNS=5 bash scripts/bench.sh                 # about 10 minutes
 ```
 
-[partitions]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/topic.py#L8
-[key]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/producer/replay.py#L65
-[idempotent]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/producer/replay.py#L18
-[autocreate]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/compose.yaml#L79
-[skip]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/db/store.py#L61
-[transaction]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/db/store.py#L55-L79
-[order]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/consumer/loop.py#L60-L63
-[closed]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/core/windowing.py#L33
-[fold]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/core/windowing.py#L50-L60
-[late]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/db/store.py#L157-L166
-[manual]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/consumer/loop.py#L34
-[commit]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/consumer/loop.py#L63
-[ids]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/migrations/001_tables.sql#L41-L44
-[saveids]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/db/store.py#L76-L79
-[replicas]: https://github.com/qedir314/P2_DE/blob/cc9d20c7321adcc29405814aaec0d4aa19ada7c3/src/traffic_pipeline/topic.py#L13
+[partitions]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/topic.py#L8
+[key]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/producer/replay.py#L74
+[idempotent]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/producer/replay.py#L21
+[timeout]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/producer/replay.py#L25
+[autocreate]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/compose.yaml#L79
+[skip]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/db/store.py#L61
+[transaction]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/db/store.py#L55-L79
+[order]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/consumer/loop.py#L60-L63
+[closed]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/core/windowing.py#L33
+[fold]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/core/windowing.py#L50-L60
+[late]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/db/store.py#L157-L166
+[manual]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/consumer/loop.py#L34
+[commit]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/consumer/loop.py#L63
+[ids]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/migrations/001_tables.sql#L41-L44
+[saveids]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/db/store.py#L76-L79
+[replicas]: https://github.com/qedir314/P2_DE/blob/76c83ef747e760b0f4a058f95ba7022505116515/src/traffic_pipeline/topic.py#L13

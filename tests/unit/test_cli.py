@@ -12,6 +12,7 @@ from traffic_pipeline.config import window_settings
 from traffic_pipeline.consumer.loop import consumer_config
 from traffic_pipeline.core.models import Rejection
 from traffic_pipeline.core.validation import validate
+from traffic_pipeline.producer.replay import producer_config
 from traffic_pipeline.producer.replay_file import read_replay
 
 
@@ -85,10 +86,18 @@ def test_generate_explains_a_bad_setup_without_a_traceback(
 
 
 @pytest.fixture
-def kafka(monkeypatch, fake_producer):
+def kafka(monkeypatch, fake_producer, tmp_path):
     """The producer the command creates is a fake, so no broker is needed."""
     producer = fake_producer()
-    monkeypatch.setattr("traffic_pipeline.cli.Producer", lambda config: producer)
+    monkeypatch.setattr(health, "HEARTBEAT", tmp_path / "heartbeat")
+    monkeypatch.setattr(health, "beat", lambda: None)
+
+    def create(config):
+        producer.config = config
+        producer.old_heartbeat = health.HEARTBEAT.exists()
+        return producer
+
+    monkeypatch.setattr("traffic_pipeline.cli.Producer", create)
     monkeypatch.setenv("SPEED", "0")
     return producer
 
@@ -102,6 +111,7 @@ def test_replay_writes_the_files_and_sends_every_message(out, kafka, capsys):
 
     assert [sent["value"] for _, sent, _ in kafka.sent] == values_in(out / "replay.jsonl")
     assert len(kafka.sent) == 60
+    assert kafka.config == producer_config("kafka:9092")
     assert {topic for topic, _, _ in kafka.sent} == {"road-traffic"}
     assert "delivered 60 messages to road-traffic" in capsys.readouterr().out
 
@@ -116,6 +126,14 @@ def test_replay_does_not_reuse_a_file_made_with_another_seed(out, kafka, monkeyp
 
     assert values_in(out / "replay.jsonl") != old
     assert [sent["value"] for _, sent, _ in kafka.sent] == values_in(out / "replay.jsonl")
+
+
+def test_replay_forgets_the_heartbeat_of_an_earlier_run(out, kafka):
+    health.HEARTBEAT.touch()  # `docker compose up` starts the same container again
+
+    main(["replay", "--data", str(out)])
+
+    assert not kafka.old_heartbeat  # gone before the first message
 
 
 def test_replay_fails_when_a_message_is_not_delivered(out, kafka, capsys):

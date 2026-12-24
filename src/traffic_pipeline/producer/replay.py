@@ -5,6 +5,7 @@ from collections.abc import Iterable
 
 from confluent_kafka import KafkaException
 
+from traffic_pipeline import health
 from traffic_pipeline.producer.replay_file import ReplayLine
 
 
@@ -15,7 +16,14 @@ class DeliveryFailed(RuntimeError):
 def producer_config(servers: str) -> dict[str, object]:
     # Idempotence keeps a retry from writing a message twice or out of order, and acks=all
     # means a message only counts as delivered once the broker has stored it.
-    return {"bootstrap.servers": servers, "enable.idempotence": True, "acks": "all"}
+    return {
+        "bootstrap.servers": servers,
+        "enable.idempotence": True,
+        "acks": "all",
+        # Never give up on a message. By default the client drops it after 5 minutes without
+        # Kafka and goes on with newer ones. The next run would then send it out of order.
+        "message.timeout.ms": 0,
+    }
 
 
 def replay(
@@ -39,6 +47,7 @@ def replay(
             errors.append(error)
         else:
             delivered += 1
+            health.beat()  # without Kafka there is none, and the healthcheck shows it
 
     start = clock()
     for line in lines:

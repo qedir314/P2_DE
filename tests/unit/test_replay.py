@@ -1,10 +1,19 @@
 import pytest
 from confluent_kafka import KafkaError, KafkaException
 
+from traffic_pipeline import health
 from traffic_pipeline.producer.replay import DeliveryFailed, producer_config, replay
 from traffic_pipeline.producer.replay_file import ReplayLine
 
 TOPIC = "road-traffic"
+
+
+@pytest.fixture(autouse=True)
+def beats(monkeypatch):
+    """One entry for each heartbeat. The file is not touched."""
+    seen = []
+    monkeypatch.setattr(health, "beat", lambda: seen.append(True))
+    return seen
 
 
 class Clock:
@@ -102,6 +111,17 @@ def test_a_message_the_client_will_not_take_fails_the_replay(fake_producer):
         replay([line(0)], producer, TOPIC, speed=0)
 
 
+def test_only_a_confirmed_message_is_a_heartbeat(fake_producer, beats):
+    producer = fake_producer(errors={1: "Broker: Message size too large"}, full=1)
+
+    with pytest.raises(DeliveryFailed):
+        replay([line(0), line(1), line(2)], producer, TOPIC, speed=0)
+
+    assert len(beats) == 2  # so without Kafka the producer turns unhealthy
+    # It asks for confirmations after every message, and not only at the end.
+    assert producer.polls == [0.1, 0, 0, 0]
+
+
 def test_fault_labels_are_not_sent(fake_producer):
     producer = fake_producer()
     lines = [line(0, fault="late"), line(1, fault="expired"), line(2, fault="malformed:speed_999")]
@@ -130,9 +150,10 @@ def test_a_full_queue_is_waited_out(fake_producer):
     assert sum(timeout > 0 for timeout in producer.polls) == 3  # it waits, not spins
 
 
-def test_the_producer_is_idempotent_and_waits_for_the_broker_to_store():
+def test_the_producer_never_reorders_and_never_gives_up_on_a_message():
     assert producer_config("kafka:9092") == {
         "bootstrap.servers": "kafka:9092",
         "enable.idempotence": True,
         "acks": "all",
+        "message.timeout.ms": 0,  # no limit
     }

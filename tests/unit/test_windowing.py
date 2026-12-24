@@ -110,6 +110,23 @@ def test_one_station_never_closes_windows_of_another():
     assert result.windows[WindowKey(at("12:00:00"), "tms-102")].count == 2
 
 
+def test_an_event_with_a_wrong_later_date_costs_only_its_own_station():
+    # A known limit of a watermark that follows the newest event time (docs/design.md).
+    wrong = event("18:00:00", "tms-101")
+    events = [
+        event("12:00:10", "tms-101"),
+        event("12:00:10", "tms-102"),
+        wrong,
+        event("12:00:20", "tms-101"),
+        event("12:00:20", "tms-102"),
+    ]
+
+    result = fold(events, {}, {}, SIXTY)
+
+    assert [late.event for late in result.late] == [events[3]]  # set aside, not lost
+    assert result.windows[WindowKey(at("12:00:00"), "tms-102")].count == 2
+
+
 def test_late_event_does_not_move_the_watermark_back():
     newest = {"tms-101": at("12:01:30")}
 
