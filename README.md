@@ -63,6 +63,12 @@ docker compose exec postgres psql -U traffic -d traffic -c "SELECT * FROM window
 docker compose logs -f consumer
 ```
 
+**See the state of the services** with `docker compose ps -a`. PostgreSQL, Kafka and the consumer
+keep running and should be `healthy`. The producer is `healthy` while Kafka confirms its messages.
+After about a minute it has sent everything and shows `Exited (0)`, like `db-password` and `init`.
+That is correct. Those two have no healthcheck: they only run for a moment at the start, and the next
+services wait until they have succeeded.
+
 **Start over.** This removes all containers and data:
 
 ```bash
@@ -147,7 +153,7 @@ reason and the original bytes.
 
 | Reason | The message is rejected if |
 | --- | --- |
-| `no_timestamp` | Kafka has no sending time for it |
+| `no_timestamp` | Kafka has no usable sending time for it |
 | `empty_payload` | it has no body |
 | `invalid_json` | it is not UTF-8 or not valid JSON; `NaN` and `Infinity` are not valid either |
 | `not_an_object` | the JSON is something else than an object, such as a list |
@@ -229,7 +235,7 @@ a run that was not interrupted. All of them give the same checksums, and `verify
 | `crash_before_offset_commit.sh` | crashes it three times between the database and the offset commit | Kafka sent those batches again, all their events were skipped; same results |
 | `malformed_burst.sh` | sends 1,000 malformed messages during a replay | 1,000 more dead letters, the consumer never stopped; same results |
 | `replay_twice.sh` | kills the producer halfway, then runs it twice more | same results both times |
-| `restart_postgres.sh` | restarts PostgreSQL during a replay | the consumer reconnected by itself; same results |
+| `restart_postgres.sh` | restarts PostgreSQL during a replay | the consumer lost its connection and stopped, and Docker started it again; same results |
 
 To repeat one, for example:
 
