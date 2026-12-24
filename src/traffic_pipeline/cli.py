@@ -108,6 +108,7 @@ def _consume(settings: Settings) -> None:
 
 
 def _replay(settings: Settings, data: Path) -> None:
+    health.HEARTBEAT.unlink(missing_ok=True)  # as in _consume
     # Written again on every start. The same settings give the same bytes, and a file left
     # from another SEED, STUDENT_ID or version of the code is never sent by mistake.
     _generate(settings, data)

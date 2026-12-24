@@ -1,10 +1,19 @@
 import pytest
 from confluent_kafka import KafkaError, KafkaException
 
+from traffic_pipeline import health
 from traffic_pipeline.producer.replay import DeliveryFailed, producer_config, replay
 from traffic_pipeline.producer.replay_file import ReplayLine
 
 TOPIC = "road-traffic"
+
+
+@pytest.fixture(autouse=True)
+def beats(monkeypatch):
+    """One entry for each heartbeat. The file is not touched."""
+    seen = []
+    monkeypatch.setattr(health, "beat", lambda: seen.append(True))
+    return seen
 
 
 class Clock:
@@ -100,6 +109,17 @@ def test_a_message_the_client_will_not_take_fails_the_replay(fake_producer):
 
     with pytest.raises(DeliveryFailed, match="could not send message 0: .*_UNKNOWN_TOPIC"):
         replay([line(0)], producer, TOPIC, speed=0)
+
+
+def test_only_a_confirmed_message_is_a_heartbeat(fake_producer, beats):
+    producer = fake_producer(errors={1: "Broker: Message size too large"}, full=1)
+
+    with pytest.raises(DeliveryFailed):
+        replay([line(0), line(1), line(2)], producer, TOPIC, speed=0)
+
+    assert len(beats) == 2  # so without Kafka the producer turns unhealthy
+    # It asks for confirmations after every message, and not only at the end.
+    assert producer.polls == [0.1, 0, 0, 0]
 
 
 def test_fault_labels_are_not_sent(fake_producer):

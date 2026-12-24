@@ -5,6 +5,7 @@ from collections.abc import Iterable
 
 from confluent_kafka import KafkaException
 
+from traffic_pipeline import health
 from traffic_pipeline.producer.replay_file import ReplayLine
 
 
@@ -46,6 +47,7 @@ def replay(
             errors.append(error)
         else:
             delivered += 1
+            health.beat()  # without Kafka there is none, and the healthcheck shows it
 
     start = clock()
     for line in lines:
